@@ -1,32 +1,44 @@
 import type { Attempt, ScenarioStep } from './types'
 
-export type FailureKind = 'quota' | 'auth' | 'network' | 'unknown'
+export type FailureKind = 'quota' | 'rate-limit' | 'context' | 'auth' | 'network' | 'unknown'
 
+// Subscription or plan exhaustion: the agent cannot work until its window resets.
 const QUOTA = [
   /usage\s+limit/i,
-  /rate\s+limit/i,
   /quota\s+(?:exhausted|exceeded)/i,
   /insufficient[_\s-]?quota/i,
   /resource[_\s-]?exhausted/i,
-  /\b429\b/,
-  /weekly\s+(?:usage\s+)?limit/i,
+  /(?:weekly|monthly|daily|5-hour|session)\s+(?:usage\s+)?limit/i,
+  /you(?:'ve| have) (?:reached|hit|exceeded) your limit\b/i,
   /исчерпан\s+лимит/i
 ]
+// A temporary throttle: a bare 429 or "rate limit" is not proof the plan is spent.
+const RATE_LIMIT = [/\b429\b/, /rate[_\s-]?limit(?:ed)?/i, /too\s+many\s+requests/i]
+// The conversation outgrew the model: switching agents or waiting does not help.
+const CONTEXT = [/context[_\s-]?length[_\s-]?exceeded/i, /prompt\s+is\s+too\s+long/i, /maximum\s+context\s+length/i, /context\s+window\s+(?:is\s+)?(?:full|exceeded)/i]
 const AUTH = [/unauthorized/i, /authentication\s+(?:failed|error)/i, /invalid\s+api\s+key/i, /\b401\b/, /\b403\b/]
-const NETWORK = [/network\s+error/i, /connection\s+(?:lost|refused|reset)/i, /host_unavailable/i, /timed?\s*out/i]
+// Provider or connection trouble.
+const NETWORK = [/network\s+error/i, /connection\s+(?:lost|refused|reset)/i, /host_unavailable/i, /timed?\s*out/i, /\boverloaded\b/i, /service\s+unavailable/i, /\b(?:502|503|504|529)\b/]
 
 export function classifyFailure(output: string): FailureKind {
   if (QUOTA.some((pattern) => pattern.test(output))) return 'quota'
+  if (CONTEXT.some((pattern) => pattern.test(output))) return 'context'
   if (AUTH.some((pattern) => pattern.test(output))) return 'auth'
+  if (RATE_LIMIT.some((pattern) => pattern.test(output))) return 'rate-limit'
   if (NETWORK.some((pattern) => pattern.test(output))) return 'network'
   return 'unknown'
+}
+
+/** Kinds that mean the agent had no capacity, not that the work failed. */
+export function isLimitKind(kind: string | undefined): kind is 'quota' | 'rate-limit' {
+  return kind === 'quota' || kind === 'rate-limit'
 }
 
 // Live terminal output also contains prompts, test output and old messages.
 // Look for a recent provider diagnostic, never for a bare status code in that text.
 export function liveQuotaMessage(output: string): string | undefined {
   return output.split('\n').slice(-24).map(line => line.trim()).reverse().find(line =>
-    (/^Error:\s*\[provider\.api_error\]/i.test(line) && classifyFailure(line) === 'quota') ||
+    (/^Error:\s*\[provider\.api_error\]/i.test(line) && isLimitKind(classifyFailure(line))) ||
     /^(?:(?:[■✕❌]|Error:)\s*)?(?:you(?:'ve| have) (?:reached|hit|exceeded) your (?:(?:weekly|monthly|daily) )?(?:usage |rate )?limit\b|usage limit reached\b)/i.test(line))
 }
 

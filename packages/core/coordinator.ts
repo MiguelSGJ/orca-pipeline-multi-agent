@@ -4,8 +4,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { workspaceSelector, type ExecutionBackend, type BeadsPort, type PrPort } from './contracts'
 import type { AttemptArtifactStore } from './artifacts'
 import { hasCapacity } from './capacity'
-import { classifyFailure, handoffFor, liveQuotaMessage, nextAgent, redactSecrets } from './failover'
-import { chooseAvailableAgent, type UsageReader, type UsageWindow } from './quota'
+import { classifyFailure, handoffFor, isLimitKind, liveQuotaMessage, nextAgent, redactSecrets } from './failover'
+import { availabilityFromWindows, chooseAvailableAgent, type UsageReader, type UsageWindow } from './quota'
+import { decideQuotaStart, quotaCandidates, quotaConfig, type Availability, type QuotaWaitConfig } from './quota-wait'
 import { taskSpec } from './scenario'
 import { waves } from './editor'
 import type { Attempt, PipelineRun, PipelineTask, Scenario, ScenarioStep, Workspace, ReviewResult } from './types'
@@ -346,6 +347,8 @@ export class Coordinator {
           }
         }
         if (ready && this.schedulingAllowed(run) && hasCapacity(run.scenario, run.tasks, step) && !ACTIVE.has(task.status) && task.status !== 'done' && task.status !== 'failed') {
+          // A step waiting for quota is re-evaluated only when its next check is due.
+          if (task.quotaWait && !task.quotaWait.manual && Date.now() < task.quotaWait.nextCheckAt) continue
           task.status = 'ready'
           if (step.approval && !await this.approvalGranted(run, step, task)) {
             await this.captureTaskState(run, task)
@@ -532,7 +535,19 @@ export class Coordinator {
     const previous = task.attempts.at(-1)
     let agent = task.recoveryAgent ?? (sameAgent ? step.agent : previous ? nextAgent(step, task.attempts) : step.agent)
     let selectionReason = step.routingReason
-    if (this.deps.usage && !sameAgent && !task.recoveryAgent) {
+    const waitConfig = quotaConfig(run.scenario.quotaWait)
+    if (waitConfig && !sameAgent && !task.recoveryAgent) {
+      // Never a second worker: a limited attempt must be settled before any start.
+      if (previous?.status === 'running') return
+      const decision = decideQuotaStart({ step, attempts: task.attempts, availability: await this.availabilityFor(run, step, task), now: Date.now(), config: waitConfig, wait: task.quotaWait })
+      if (decision.kind === 'fail') {
+        task.status = 'failed'; task.error = decision.reason; task.quotaWait = undefined; task.retryRequested = undefined
+        task.activity = 'failed'; task.waitReason = undefined
+        return
+      }
+      if (decision.kind === 'wait') { this.enterQuotaWait(task, decision); return }
+      agent = decision.agent; selectionReason = decision.reason
+    } else if (this.deps.usage && !sameAgent && !task.recoveryAgent) {
       const usage: Record<string, UsageWindow[]> = {}
       for (const candidate of [step.agent, ...step.fallback]) {
         usage[candidate] = await this.deps.usage.read(candidate).catch(() => [])
@@ -584,6 +599,7 @@ export class Coordinator {
     task.recoveryAgent = undefined
     task.startup = undefined
     task.pendingTerminalHandle = undefined
+    task.quotaWait = undefined
     task.attempts.push(attempt)
     task.data = undefined; task.skipReason = undefined
     task.unconfirmedStart = undefined
@@ -645,6 +661,20 @@ export class Coordinator {
     const failure = observed?.settled && observed.failure?.phase === 'executor' && observed.failure.kind === 'quota' ? observed.failure : undefined
     if (!diagnostic && !failure) return false
     if (!await this.deps.client.workerActivityDone(last.dispatchId).catch(() => false)) return false
+    if (quotaConfig(run.scenario.quotaWait)) {
+      const observedKind = failure?.kind
+      const kind = isLimitKind(observedKind) ? observedKind : diagnostic && classifyFailure(diagnostic) === 'rate-limit' ? 'rate-limit' : 'quota'
+      // Stop first: the attempt is settled only once Orca confirms the stop.
+      await this.deps.client.stopWorker(last.dispatchId)
+      last.output = output
+      last.failure = failure ?? { version: 1, phase: 'executor', kind, message: redactSecrets(diagnostic!).slice(0, 500) }
+      last.status = 'failed'; last.finishedAt = now(); last.reason = kind
+      task.activity = 'failed'; task.waitReason = undefined
+      await this.captureAttempt(run, task, last)
+      await this.continueAfterLimit(run, step, task)
+      await this.captureTaskState(run, task)
+      return true
+    }
     const replacement = task.attempts.length < step.maxAttempts ? nextAgent(step, task.attempts) : undefined
     // With no replacement, fence the assignment and retain the idle terminal for inspection.
     if (!replacement && this.deps.client.abandonWorker) await this.deps.client.abandonWorker(last.dispatchId)
@@ -671,6 +701,58 @@ export class Coordinator {
     } else await this.tryStartAttempt(run, step, task)
     await this.captureTaskState(run, task)
     return true
+  }
+
+  private async continueAfterLimit(run: PipelineRun, step: ScenarioStep, task: PipelineTask): Promise<void> {
+    task.status = 'retrying'
+    await this.syncBead(run, task)
+    if (!this.schedulingAllowed(run)) {
+      task.status = 'pending'; task.retryRequested = true; task.waitReason = 'Quota recovery is queued until scheduling resumes'
+      return
+    }
+    await this.tryStartAttempt(run, step, task)
+  }
+
+  /** Availability per candidate; a failed read is unknown, never available. */
+  private async availabilityFor(run: PipelineRun, step: ScenarioStep, task: PipelineTask): Promise<Record<string, Availability>> {
+    const result: Record<string, Availability> = {}
+    if (!this.deps.usage) return result
+    const threshold = run.scenario.quotaThreshold ?? 95
+    for (const agent of quotaCandidates(step, task.attempts)) {
+      try {
+        result[agent] = this.deps.usage.availability
+          ? await this.deps.usage.availability(agent)
+          : availabilityFromWindows(await this.deps.usage.read(agent), Date.now(), threshold)
+      } catch (error) {
+        result[agent] = { state: 'unknown', detail: 'usage read failed: ' + (error instanceof Error ? error.message : String(error)) }
+      }
+    }
+    return result
+  }
+
+  private enterQuotaWait(task: PipelineTask, decision: { reason: string; until?: number; nextCheckAt: number; resets: Record<string, number> }): void {
+    task.quotaWait = {
+      since: task.quotaWait?.since ?? now(),
+      reason: decision.reason,
+      ...(decision.until !== undefined ? { until: decision.until } : {}),
+      nextCheckAt: decision.nextCheckAt,
+      checks: (task.quotaWait?.checks ?? 0) + 1,
+      resets: decision.resets
+    }
+    task.status = 'pending'
+    task.retryRequested = true
+    task.activity = 'waiting-quota'
+    task.waitReason = decision.reason + (decision.until !== undefined ? ` · expected ${new Date(decision.until).toISOString()}` : '')
+  }
+
+  /** Explicit user resume of a quota wait: the next check starts the first agent not proven exhausted. */
+  async resumeQuotaWait(id: string, stepId: string): Promise<void> {
+    await this.control(id, async () => {
+      const run = this.get(id), task = run.tasks[stepId]
+      if (!task?.quotaWait) throw new Error('This step is not waiting for quota')
+      task.quotaWait = { ...task.quotaWait, manual: true, nextCheckAt: 0 }
+      run.updatedAt = now(); await this.deps.save(run); this.deps.notify(run)
+    })
   }
 
   private async handleFailed(run: PipelineRun, step: ScenarioStep, task: PipelineTask, result: Record<string, unknown> = {}): Promise<void> {
@@ -711,7 +793,12 @@ export class Coordinator {
     const kind = failure ? failure.phase === 'executor' ? failure.kind : failure.phase === 'cancellation' ? 'cancelled' : failure.phase : isWorkerReport ? 'unknown' : classifyFailure(output)
     last.reason = kind === 'unknown' && isWorkerReport ? 'worker-reported-failure' : kind
     await this.captureAttempt(run, task, last)
-    const replacement = kind === 'quota' && task.attempts.length < step.maxAttempts ? nextAgent(step, task.attempts) : undefined
+    if (quotaConfig(run.scenario.quotaWait) && isLimitKind(kind)) {
+      await this.continueAfterLimit(run, step, task)
+      return
+    }
+    // Without quotaWait a temporary rate limit keeps the historical behaviour: fall back like a quota limit.
+    const replacement = isLimitKind(kind) && task.attempts.length < step.maxAttempts ? nextAgent(step, task.attempts) : undefined
     if (replacement && this.schedulingAllowed(run)) {
       task.status = 'retrying'
       await this.syncBead(run, task)
@@ -723,7 +810,7 @@ export class Coordinator {
       await this.syncBead(run, task); return
     }
     task.status = 'failed'
-    task.error = kind === 'quota' ? 'Лимит исчерпан, подходящих запасных агентов нет' : failureMessage(last, result.subject)
+    task.error = isLimitKind(kind) ? 'Лимит исчерпан, подходящих запасных агентов нет' : failureMessage(last, result.subject)
     await this.syncBead(run, task)
   }
 
@@ -1063,6 +1150,7 @@ export class Coordinator {
       }
       if (task.status !== 'done' && task.status !== 'skipped') task.status = 'blocked'
       task.repairPending = undefined
+      if (task.quotaWait) { task.quotaWait = undefined; task.retryRequested = undefined; task.activity = 'stopped'; task.waitReason = undefined }
     }
     run.status = 'cancelled'
     run.updatedAt = now()

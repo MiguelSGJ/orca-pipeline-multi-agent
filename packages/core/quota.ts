@@ -1,4 +1,5 @@
 import type { Attempt, ScenarioStep } from './types'
+import type { Availability } from './quota-wait'
 
 export type UsageWindow = {
   id: string
@@ -9,6 +10,8 @@ export type UsageWindow = {
 
 export type UsageReader = {
   read(agent: string): Promise<UsageWindow[]>
+  /** Optional richer reading; unknown whenever the source has no reliable data. */
+  availability?(agent: string): Promise<Availability>
 }
 
 export function usageIsExhausted(windows: UsageWindow[], now: number, threshold: number, staleAfterMs = 300_000): boolean {
@@ -34,4 +37,16 @@ export function chooseAvailableAgent(
     agent,
     reason: agent ? `${agent}: выбран по актуальной квоте (порог ${threshold}%)` : 'Нет агента с подтверждённой доступной квотой'
   }
+}
+
+/** No windows means no reliable data: unknown, never "available". */
+export function availabilityFromWindows(windows: UsageWindow[], now: number, threshold: number): Availability {
+  if (!windows.length) return { state: 'unknown' }
+  const observedAt = Math.min(...windows.map(window => window.observedAt))
+  const spent = windows.filter(window => usageIsExhausted([window], now, threshold))
+  if (spent.length) {
+    const resets = spent.map(window => window.resetsAt).filter((value): value is number => value !== undefined)
+    return { state: 'exhausted', observedAt, ...(resets.length === spent.length ? { resetsAt: Math.max(...resets) } : {}), detail: spent.map(window => `${window.id} ${Math.round(window.usedPercent)}%`).join(', ') }
+  }
+  return { state: 'available', observedAt }
 }

@@ -19,6 +19,6 @@ export const reviewInstructions = 'Independent evidence review: do not modify pr
 export function failureInfo(value: unknown): FailureInfo | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const failure = value as Record<string, unknown>
-  if (failure.version !== 1 || !['executor', 'validation', 'acceptance', 'review', 'cancellation'].includes(String(failure.phase)) || !['quota', 'auth', 'network', 'unknown'].includes(String(failure.kind)) || typeof failure.message !== 'string') return undefined
+  if (failure.version !== 1 || !['executor', 'validation', 'acceptance', 'review', 'cancellation'].includes(String(failure.phase)) || !['quota', 'rate-limit', 'context', 'auth', 'network', 'unknown'].includes(String(failure.kind)) || typeof failure.message !== 'string') return undefined
   return { version: 1, phase: failure.phase as FailureInfo['phase'], kind: failure.kind as FailureInfo['kind'], message: failure.message.slice(0, 12_000) }
 }

@@ -1,3 +1,4 @@
+import type { QuotaWaitState } from './quota-wait'
 export type Placement = {
   host: string
   worktree: string
@@ -35,7 +36,7 @@ export type ScenarioStep = {
 export type ResultValue = string | number | boolean
 export type StructuredData = Record<string, ResultValue>
 export type ReviewResult = { version: 1; verdict: 'SHIP' | 'FIX-FIRST' | 'BLOCKED'; findings: string }
-export type FailureInfo = { version: 1; phase: 'executor' | 'validation' | 'acceptance' | 'review' | 'cancellation'; kind: 'quota' | 'auth' | 'network' | 'unknown'; message: string }
+export type FailureInfo = { version: 1; phase: 'executor' | 'validation' | 'acceptance' | 'review' | 'cancellation'; kind: 'quota' | 'rate-limit' | 'context' | 'auth' | 'network' | 'unknown'; message: string }
 export type OutputSchema = Record<string, { type: 'string' | 'number' | 'boolean'; required?: boolean; enum?: ResultValue[] }>
 export type Predicate = { step: string; field: string; op: 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists'; value: ResultValue }
 export type Condition = Predicate | { all: Condition[] } | { any: Condition[] }
@@ -63,6 +64,8 @@ export type Scenario = {
   hostLimits?: Record<string, number>
   commandPolicy?: CommandPolicy
   quotaThreshold?: number
+  /** Present: a step whose agents are all at usage limits waits instead of failing. */
+  quotaWait?: { maxWaitMinutes: number; recheckMinutes: number }
   roles?: Record<string, AgentPolicy>
   pullRequest?: {
     base: string
@@ -125,6 +128,8 @@ export type PipelineTask = {
   revisionPending?: boolean
   history?: TaskRevision[]
   repairPending?: boolean
+  /** Persisted wait for quota; the step keeps its worktree, checkpoints and attempts. */
+  quotaWait?: QuotaWaitState
   /** Last time a running guarded worker's identity was re-proven. */
   identityCheckedAt?: string
 }

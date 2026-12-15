@@ -209,6 +209,16 @@ export function parseScenario(source: string, options: { expandEvidence?: boolea
   for (const step of steps) validateAcceptance(step.acceptance, commandPolicy)
   const quotaThreshold = raw.quotaThreshold === undefined ? 95 : Number(raw.quotaThreshold)
   if (!Number.isFinite(quotaThreshold) || quotaThreshold < 1 || quotaThreshold > 100) throw new Error('quotaThreshold: допустимо от 1 до 100')
+  const waitRaw = raw.quotaWait === undefined ? undefined : object(raw.quotaWait, 'quotaWait')
+  const minutes = (value: unknown, fallback: number, max: number, path: string) => {
+    const result = value === undefined ? fallback : Number(value)
+    if (!Number.isInteger(result) || result < 1 || result > max) throw new Error(`${path}: допустимо от 1 до ${max}`)
+    return result
+  }
+  const quotaWait = waitRaw ? {
+    maxWaitMinutes: minutes(waitRaw.maxWaitMinutes, 720, 10080, 'quotaWait.maxWaitMinutes'),
+    recheckMinutes: minutes(waitRaw.recheckMinutes, 5, 120, 'quotaWait.recheckMinutes')
+  } : undefined
   const prRaw = raw.pullRequest === undefined ? undefined : object(raw.pullRequest, 'pullRequest')
   if (prRaw?.merge && !prRaw.mergeApproval) throw new Error('pullRequest.mergeApproval обязателен при merge')
   const pullRequest = prRaw ? {
@@ -236,6 +246,7 @@ export function parseScenario(source: string, options: { expandEvidence?: boolea
     hostLimits: limits(raw.hostLimits, 'hostLimits'),
     commandPolicy,
     quotaThreshold,
+    ...(quotaWait ? { quotaWait } : {}),
     roles,
     pullRequest
   }

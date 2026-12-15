@@ -433,11 +433,13 @@ export class OrcaClient {
   }
 
   async prepareCheckpoint(run: PipelineRun, step: ScenarioStep, taskId: string, body: string): Promise<void> {
-    if (step.placement.host !== 'local' || step.placement.worktree !== 'current') throw new Error('Durable checkpoint transfer currently requires local/current placement; no replacement was started')
+    if (step.placement.host !== 'local') throw new Error('Durable checkpoint transfer currently requires a local placement; no replacement was started')
+    // The checkpoint goes into the checkout the next attempt works in.
+    const root = step.placement.worktree === 'current' ? run.workspacePath : (await this.stepWorktree(run, step)).path
     const native = (await this.listTasks(run.runId)).find(task => task.id === taskId)
     const path = checkpointFile(run.runId, step.id)
     if (typeof native?.spec !== 'string' || !native.spec.includes(path)) throw new Error('Native Task predates durable file checkpoints. Start a new run from the same YAML; no replacement was started.')
-    await new ArtifactStore(run.workspacePath).saveCheckpoint(run, step.id, body)
+    await new ArtifactStore(root).saveCheckpoint(run, step.id, body)
   }
 
   async preflight(step: ScenarioStep): Promise<void> {
@@ -490,7 +492,9 @@ export class OrcaClient {
       }
     }
     if (guarded) return this.startGuardedClaude(run, step, taskId, retryOf, reuseTerminal, requestId)
-    const worktree = step.placement.worktree === 'current' ? run.workspaceSelector ?? `path:${run.workspacePath}` : step.placement.worktree
+    // A local step in a new worktree keeps one checkout across retries and agent fallbacks.
+    const pinned = step.placement.host === 'local' && (step.placement.worktree === 'new-child' || step.placement.worktree === 'new-top-level') ? await this.stepWorktree(run, step) : undefined
+    const worktree = pinned?.selector ?? (step.placement.worktree === 'current' ? run.workspaceSelector ?? `path:${run.workspacePath}` : step.placement.worktree)
     let terminal: string | undefined = reuseTerminal
     const visible = run.visibleWorkers && step.placement.host === 'local' && !['new-child', 'new-top-level'].includes(worktree)
     if (reuseTerminal) {
@@ -499,7 +503,7 @@ export class OrcaClient {
       if (record(shown.agentWait).reason) throw Object.assign(new Error(`Сначала закройте меню в окне агента: ${String(record(shown.agentWait).reason)}`), { startOutcome: 'rejected' })
     }
     if (visible && !terminal) {
-      const targetPath = step.placement.worktree === 'current' ? run.workspacePath : record((await this.call(['worktree', 'show', '--worktree', worktree])).worktree).path
+      const targetPath = pinned?.path ?? (step.placement.worktree === 'current' ? run.workspacePath : record((await this.call(['worktree', 'show', '--worktree', worktree])).worktree).path)
       if (typeof targetPath !== 'string') throw new Error('Target worktree path is unconfirmed; no visible agent was launched')
       const launchArgs = ['agent', 'launch', '--agent', agent, '--worktree', worktree, '--surface', 'terminal']
       if (run.focusWorker) launchArgs.push('--focus')
