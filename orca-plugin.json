@@ -59,6 +59,45 @@
         "default": 2500,
         "minimum": 500,
         "maximum": 60000
+      },
+      {
+        "key": "claudeIdentityPolicy",
+        "title": "Claude identity policy",
+        "description": "Enforce: Claude workers start only through the guarded launcher after Orca's saved account record and Claude Code itself confirm the authorised personal login. Off: Orca starts Claude with whatever account it would pick.",
+        "type": "string",
+        "default": "enforce",
+        "enum": [
+          "enforce",
+          "off"
+        ],
+        "enumLabels": [
+          "Enforce (recommended)",
+          "Off"
+        ]
+      },
+      {
+        "key": "claudeAccountId",
+        "title": "Authorised Claude account id",
+        "description": "The id `orca account list --agent claude --json` shows for your personal account.",
+        "type": "string",
+        "default": "",
+        "maxLength": 200
+      },
+      {
+        "key": "claudeAccountEmail",
+        "title": "Authorised Claude account email",
+        "description": "Must match Orca's saved account record.",
+        "type": "string",
+        "default": "",
+        "maxLength": 320
+      },
+      {
+        "key": "claudeOrganizationUuid",
+        "title": "Authorised Claude organization UUID",
+        "description": "The organizationUuid Orca records for that account. Any other organization is refused.",
+        "type": "string",
+        "default": "",
+        "maxLength": 64
       }
     ],
     "customEditors": [

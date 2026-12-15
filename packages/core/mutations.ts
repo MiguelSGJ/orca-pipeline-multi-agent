@@ -6,7 +6,7 @@ export type MutationRecord = {
   requestId: string
   args: string[]
   status: MutationStatus
-  launch?: { runId: string; taskId: string; retryOf?: string }
+  launch?: { runId: string; taskId: string; retryOf?: string; agent?: string; guardedHome?: string }
   result?: Record<string, unknown>
   error?: string
 }

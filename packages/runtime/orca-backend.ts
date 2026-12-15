@@ -1,4 +1,5 @@
 import { stepForAgent } from '../core/agent-preferences'
+import { claudeIdentityFromEnvironment } from '../core/account-policy'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { OrcaClient, defaultRunner, type CommandRunner } from '../../src/cli'
@@ -42,7 +43,9 @@ export class OrcaBackend implements ExecutionBackend {
       }
       return (runner ?? defaultRunner)(file, args, cwd, timeout)
     }
-    this.client = new OrcaClient(transport, config.orca?.executable, journal)
+    // The console client has no Orca settings page: the identity comes from the
+    // environment, and without a complete one Claude launches are refused.
+    this.client = new OrcaClient(transport, config.orca?.executable, journal, { claudeIdentity: () => claudeIdentityFromEnvironment(process.env) })
     this.checks = new ChecksSupervisor(store, project)
   }
 

@@ -34,6 +34,10 @@ export interface ExecutionBackend {
   abandonWorker?(id: string): Promise<void>
   releaseWorker(id: string): Promise<void>
   failedStartup?(runId: string, taskId: string): Promise<{ dispatchId: string; terminalHandle?: string; stage?: string } | undefined>
+  /** True when this agent starts only through an identity-checked launcher. */
+  guardsAgent?(agent: string): boolean
+  /** Re-proves a running guarded worker; any failure stops it. */
+  verifyGuardedAttempt?(runId: string, taskId: string): Promise<{ ok: boolean; reason?: string }>
 }
 
 export interface BeadsPort {

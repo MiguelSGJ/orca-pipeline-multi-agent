@@ -4,6 +4,14 @@ import type { ScenarioStep, Workspace, PipelineRun, PipelineTask, WorkerQuestion
 import { MemoryMutationJournal, type MutationJournal, type MutationRecord } from './mutations'
 import { ArtifactStore } from './artifacts'
 import { checkpointFile, taskSpec } from './scenario'
+import { claudeAccountsFromList, evaluateClaudeIdentity, guardedClaudeCommand, type ClaudeIdentityPolicy, type ClaudeIdentityVerdict } from '../packages/core/account-policy'
+
+export type OrcaClientOptions = {
+  /** Read on every launch so a settings change applies to the next worker. */
+  claudeIdentity?: () => ClaudeIdentityPolicy
+}
+
+type VerifiedClaude = Extract<ClaudeIdentityVerdict, { ok: true }>
 
 export type CommandResult = { code: number; stdout: string; stderr: string }
 export type CommandRunner = (file: string, args: string[], cwd?: string, timeoutMs?: number) => Promise<CommandResult>
@@ -72,12 +80,16 @@ function visibleLaunchId(runId: string, taskId: string, retryOf: string | undefi
   return 'pipeline-launch-' + createHash('sha256').update(JSON.stringify([runId, taskId, retryOf ?? null, agent])).digest('hex').slice(0, 32)
 }
 
+function isGuardedLaunch(entry: MutationRecord): boolean {
+  return entry.args[0] === 'terminal' && entry.args[1] === 'create' && entry.launch?.agent === 'claude' && typeof entry.launch.guardedHome === 'string'
+}
+
 function isVisibleLaunch(entry: MutationRecord): boolean {
-  return /^pipeline-launch-[0-9a-f]{32}$/.test(entry.requestId) && entry.args[0] === 'agent' && entry.args[1] === 'launch' && !entry.args.includes('--prompt')
+  return /^pipeline-launch-[0-9a-f]{32}$/.test(entry.requestId) && (entry.args[0] === 'agent' && entry.args[1] === 'launch' && !entry.args.includes('--prompt') || isGuardedLaunch(entry))
 }
 
 function launchMatches(entry: MutationRecord, runs: PipelineRun[]) {
-  const agent = argument(entry.args, '--agent')
+  const agent = argument(entry.args, '--agent') ?? entry.launch?.agent
   return runs.flatMap(run => Object.values(run.tasks).flatMap(task => {
     const owner = entry.launch
     if (owner && (owner.runId !== run.runId || owner.taskId !== task.taskId)) return []
@@ -107,8 +119,30 @@ export class OrcaClient {
   constructor(
     private readonly runner: CommandRunner = defaultRunner,
     private readonly executable = resolveOrcaExecutable(),
-    private readonly journal: MutationJournal = new MemoryMutationJournal()
+    private readonly journal: MutationJournal = new MemoryMutationJournal(),
+    private readonly options: OrcaClientOptions = {}
   ) {}
+
+  /** True when this agent may start only through the identity-checked launcher. */
+  guardsAgent(agent: string): boolean {
+    return agent === 'claude' && this.options.claudeIdentity?.().mode === 'enforce'
+  }
+
+  /** Orca's saved-account record, evaluated against the authorised identity. Never reads credentials. */
+  async verifyClaudeIdentity(): Promise<ClaudeIdentityVerdict> {
+    const policy = this.options.claudeIdentity?.()
+    if (!policy || policy.mode !== 'enforce') return { ok: false, code: 'policy-incomplete', reason: 'Claude identity policy is not enforced.' }
+    let listed: Record<string, unknown>
+    try { listed = await this.call(['account', 'list', '--agent', 'claude'], 15_000) }
+    catch (error) { return { ok: false, code: 'identity-unknown', reason: `Orca account list failed: ${error instanceof Error ? error.message : String(error)}` } }
+    return evaluateClaudeIdentity(policy, claudeAccountsFromList(listed))
+  }
+
+  private async requireClaudeIdentity(): Promise<VerifiedClaude> {
+    const verdict = await this.verifyClaudeIdentity()
+    if (!verdict.ok) throw Object.assign(new Error(`Claude identity not verified (${verdict.code}): ${verdict.reason} No worker was started.`), { startOutcome: 'rejected', identityRefusal: verdict.code })
+    return verdict
+  }
 
   async call(args: string[], timeoutMs?: number): Promise<Record<string, unknown>> {
     const result = await this.runner(this.executable, [...args, '--json', ...(args[0] === 'orchestration' ? ['--full'] : [])], undefined, timeoutMs)
@@ -215,15 +249,16 @@ export class OrcaClient {
     for (const entry of journal.filter(entry => belongs(entry) && entry.status === 'pending' && entry.args[0] === 'orchestration')) await this.recoverMutation(entry)
     for (const entry of (await this.journal.list()).filter(entry => belongs(entry) && entry.args[0] !== 'orchestration' && (entry.status === 'pending' || record(entry.result?.pipelineRecovery).kind))) {
       const flag = (name: string) => { const index = entry.args.indexOf(name); return index < 0 ? undefined : entry.args[index + 1] }
-      if (entry.args[0] !== 'agent' || entry.args[1] !== 'launch' || entry.args.includes('--prompt')) throw new Error(`Не удалось автоматически сверить операцию ${entry.requestId}: требуется подтверждение её результата.`)
-      const agent = flag('--agent')
+      const guardedEntry = isGuardedLaunch(entry)
+      if (!guardedEntry && (entry.args[0] !== 'agent' || entry.args[1] !== 'launch' || entry.args.includes('--prompt'))) throw new Error(`Не удалось автоматически сверить операцию ${entry.requestId}: требуется подтверждение её результата.`)
+      const agent = flag('--agent') ?? entry.launch?.agent
       const matches = launchMatches(entry, runs)
       if (matches.length !== 1) throw new Error(`Операция ${entry.requestId} не сопоставлена единственной сохранённой задаче.`)
       const { run, task, retryOf } = matches[0]
       if (entry.status !== 'pending' && !task.unconfirmedStart) continue
       const step = run.scenario.steps.find(step => step.id === task.stepId)
       const worktree = step?.placement.worktree === 'current' ? run.workspaceSelector ?? `path:${run.workspacePath}` : step?.placement.worktree
-      if (!step || flag('--worktree') !== worktree || ![step.agent, ...step.fallback].includes(agent ?? '') || step.placement.host !== 'local') throw new Error('Сохранённая операция не соответствует агенту и рабочей папке шага.')
+      if (!step || (!guardedEntry && flag('--worktree') !== worktree) || ![step.agent, ...step.fallback].includes(agent ?? '') || step.placement.host !== 'local') throw new Error('Сохранённая операция не соответствует агенту и рабочей папке шага.')
       const listed = await this.call(['orchestration', 'worker-list', '--run', run.runId])
       if (!Array.isArray(listed.workers)) throw new Error('Orca не вернула полный список исполнителей; восстановление остановлено.')
       const known = new Set(task.attempts.map(attempt => attempt.dispatchId))
@@ -248,7 +283,9 @@ export class OrcaClient {
         const native = (await this.listTasks(run.runId)).find(item => item.id === task.taskId)
         if (!native || !['ready', 'pending'].includes(String(native.status)) || task.attempts.at(-1)?.status === 'running') throw new Error(`${step.title}: не подтверждено, что задача свободна для запуска.`)
         const identity = record(entry.result?.pipelineLaunchTerminal)
-        if (typeof identity.handle === 'string' && typeof identity.incarnationId === 'string') {
+        // A guarded Claude terminal is never adopted after a crash: its identity
+        // check cannot be replayed, so a fresh guarded launch is required.
+        if (!guardedEntry && typeof identity.handle === 'string' && typeof identity.incarnationId === 'string') {
           const shown = record((await this.call(['terminal', 'show', '--terminal', identity.handle])).terminal)
           if (shown.handle !== identity.handle || shown.incarnationId !== identity.incarnationId || shown.worktreeId !== identity.worktreeId || shown.worktreePath !== identity.worktreePath || shown.agentIdentity !== agent || shown.connected !== true || shown.writable !== true || record(shown.agentWait).reason) throw new Error('Исходное окно изменилось или ожидает действия пользователя. Новое окно не создавалось.')
           await this.call(['terminal', 'wait', '--terminal', identity.handle, '--for', 'tui-idle', '--timeout-ms', '15000'], 20_000)
@@ -441,6 +478,8 @@ export class OrcaClient {
     reuseTerminal?: string,
     requestId?: string
   ): Promise<string> {
+    const guarded = this.guardsAgent(agent)
+    if (guarded && step.placement.host !== 'local') throw Object.assign(new Error('Claude identity can be verified only for local workers. Run this step on this machine; no worker was started.'), { startOutcome: 'rejected' })
     await this.preflight(step)
     if (Object.values(run.tasks ?? {}).some(task => task.taskId === taskId && task.retryRequested)) {
       const task = (await this.listTasks(run.runId)).find(task => task.id === taskId)
@@ -450,6 +489,7 @@ export class OrcaClient {
         await this.mutate(['orchestration', 'task-update', '--run', run.runId, '--from', run.coordinatorHandle, '--id', taskId, '--status', 'ready', '--result', JSON.stringify({ provenance: 'pipeline_condition', outcome: 'reopened', reason: 'Explicit retry re-evaluated the predecessor results' })])
       }
     }
+    if (guarded) return this.startGuardedClaude(run, step, taskId, retryOf, reuseTerminal, requestId)
     const worktree = step.placement.worktree === 'current' ? run.workspaceSelector ?? `path:${run.workspacePath}` : step.placement.worktree
     let terminal: string | undefined = reuseTerminal
     const visible = run.visibleWorkers && step.placement.host === 'local' && !['new-child', 'new-top-level'].includes(worktree)
@@ -520,6 +560,146 @@ export class OrcaClient {
     const launch = record(result.launch)
     const id = dispatch.id ?? result.dispatchId ?? result.dispatch_id ?? record(result.worker).id ?? launch.dispatchId
     if (typeof id !== 'string') throw new Error(`Orca не вернула Dispatch ID для ${step.id}: ${JSON.stringify(result).slice(0, 500)}`)
+    return id
+  }
+
+  /**
+   * A running guarded Claude worker stays trusted only while Orca's account
+   * record is unchanged and its terminal is the same PTY generation the guard
+   * started. A restart (for example after an account switch) is a new identity.
+   */
+  async verifyGuardedAttempt(runId: string, taskId: string): Promise<{ ok: boolean; reason?: string }> {
+    const identity = await this.verifyClaudeIdentity()
+    if (!identity.ok) return { ok: false, reason: `Claude identity no longer verified (${identity.code}): ${identity.reason}` }
+    const owner = (await this.journal.list()).filter(entry => isGuardedLaunch(entry) && entry.status === 'completed' && record(entry.result?.pipelineOwnedTerminal).runId === runId && record(entry.result?.pipelineOwnedTerminal).taskId === taskId).at(-1)
+    const owned = record(owner?.result?.pipelineOwnedTerminal)
+    if (!owner || typeof owned.handle !== 'string') return { ok: false, reason: 'The running Claude worker has no guarded launch receipt' }
+    if (owner.launch?.guardedHome !== identity.home) return { ok: false, reason: 'The authorised Claude folder changed after this worker started' }
+    let shown: Record<string, unknown>
+    try { shown = record((await this.call(['terminal', 'show', '--terminal', owned.handle])).terminal) }
+    catch (error) { return { ok: false, reason: `Guarded terminal could not be inspected: ${error instanceof Error ? error.message : String(error)}` } }
+    if (shown.incarnationId !== owned.incarnationId) return { ok: false, reason: 'The guarded Claude terminal was restarted; its new session was not verified' }
+    if (shown.agentIdentity !== undefined && shown.agentIdentity !== 'claude') return { ok: false, reason: 'The guarded terminal no longer runs Claude' }
+    return { ok: true }
+  }
+
+  /**
+   * One Orca worktree per step lineage. Retries, agent fallbacks, repairs and
+   * evidence reviews of a step continue in the checkout its first attempt used.
+   */
+  async stepWorktree(run: { runId: string; workspacePath: string; workspaceSelector?: string }, step: ScenarioStep): Promise<{ selector: string; path: string }> {
+    const placement = step.placement.worktree
+    if (placement === 'current') return { selector: run.workspaceSelector ?? `path:${run.workspacePath}`, path: run.workspacePath }
+    if (placement !== 'new-child' && placement !== 'new-top-level') {
+      const path = record((await this.call(['worktree', 'show', '--worktree', placement])).worktree).path
+      if (typeof path !== 'string') throw new Error(`Worktree ${placement} has no confirmed path; no worker was started`)
+      return { selector: placement, path }
+    }
+    if (step.placement.host !== 'local') throw new Error('A pipeline-owned worktree is created only on this machine')
+    const lineage = step.gateFor ?? step.id
+    const digest = createHash('sha256').update(`${run.runId}:${lineage}`).digest('hex')
+    const requestId = `pipeline-worktree-${digest.slice(0, 32)}`
+    const prior = await this.mutationReceipt(requestId)
+    if (prior?.status === 'pending') throw new Error(`Worktree creation for ${lineage} is unconfirmed; inspect Orca's workspaces before retrying. Nothing new was created.`)
+    if (prior?.status === 'completed') {
+      const saved = record(prior.result?.worktree)
+      if (typeof saved.id !== 'string') throw new Error('Saved step worktree receipt is incomplete')
+      const shown = record((await this.call(['worktree', 'show', '--worktree', `id:${saved.id}`])).worktree)
+      if (typeof shown.path !== 'string' || (typeof saved.path === 'string' && shown.path !== saved.path)) throw new Error(`The worktree of step ${lineage} moved or disappeared; no worker was started`)
+      return { selector: `id:${saved.id}`, path: shown.path }
+    }
+    const name = (step.placement.name ?? `pipeline-${lineage}-${digest.slice(0, 6)}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60)
+    let args: string[]
+    if (placement === 'new-child') {
+      const parentSelector = run.workspaceSelector ?? `path:${run.workspacePath}`
+      const parent = record((await this.call(['worktree', 'show', '--worktree', parentSelector])).worktree)
+      const repo = step.placement.repo ?? (typeof parent.repoId === 'string' ? `id:${parent.repoId}` : undefined)
+      const head = parent.head ?? record(parent.git).head
+      if (!repo || typeof head !== 'string') throw new Error('A new child worktree needs a Git workspace; no worker was started')
+      args = ['worktree', 'create', '--repo', repo, '--name', name, '--parent-worktree', parentSelector, '--base-branch', head, '--setup', step.placement.setup ?? 'inherit']
+    } else {
+      if (!step.placement.repo) throw new Error('new-top-level needs placement.repo')
+      args = ['worktree', 'create', '--repo', step.placement.repo, '--name', name, '--no-parent', '--setup', step.placement.setup ?? 'inherit']
+    }
+    const entry: MutationRecord = { requestId, args, status: 'pending' }
+    await this.journal.put(entry)
+    let result: Record<string, unknown>
+    try { result = await this.call(args, 180_000) }
+    catch (error) {
+      if (error instanceof Error && 'details' in error) await this.journal.put({ ...entry, status: 'failed', error: error.message })
+      throw error
+    }
+    const created = record(result.worktree)
+    if (typeof created.id !== 'string' || typeof created.path !== 'string') throw new Error('Orca did not return the step worktree; inspect the workspace list before retrying')
+    await this.journal.put({ ...entry, status: 'completed', result: { worktree: { id: created.id, path: created.path } } })
+    return { selector: `id:${created.id}`, path: created.path }
+  }
+
+  private async startGuardedClaude(
+    run: { runId: string; coordinatorHandle: string; workspacePath: string; workspaceSelector?: string; visibleWorkers?: boolean; focusWorker?: boolean },
+    step: ScenarioStep, taskId: string, retryOf?: string, reuseTerminal?: string, requestId?: string
+  ): Promise<string> {
+    const identity = await this.requireClaudeIdentity()
+    const target = await this.stepWorktree(run, step)
+    const rejected = (text: string) => Object.assign(new Error(text), { startOutcome: 'rejected' })
+    let terminal: string
+    if (reuseTerminal) {
+      const owner = (await this.journal.list()).find(entry => entry.launch?.guardedHome === identity.home && record(entry.result?.pipelineOwnedTerminal).handle === reuseTerminal)
+      const owned = record(owner?.result?.pipelineOwnedTerminal)
+      if (!owner || owned.runId !== run.runId || owned.taskId !== taskId) throw rejected('Only a terminal this pipeline started for the verified Claude account can be reused; no task input was sent.')
+      const shown = record((await this.call(['terminal', 'show', '--terminal', reuseTerminal])).terminal)
+      if (shown.incarnationId !== owned.incarnationId || shown.worktreePath !== target.path || shown.agentIdentity !== 'claude' || shown.connected !== true || shown.writable !== true || record(shown.agentWait).reason) throw rejected('The guarded Claude terminal changed or is waiting for the user; no task input was sent.')
+      terminal = reuseTerminal
+    } else {
+      const launchArgs = ['terminal', 'create', '--worktree', target.selector, '--title', `${step.title} · claude`, '--command', guardedClaudeCommand(identity.home, { model: step.model, effort: step.effort })]
+      if (run.focusWorker) launchArgs.push('--focus')
+      const launchId = visibleLaunchId(run.runId, taskId, retryOf, 'claude')
+      const entry: MutationRecord = { requestId: launchId, args: launchArgs, status: 'pending', launch: { runId: run.runId, taskId, retryOf, agent: 'claude', guardedHome: identity.home } }
+      const prior = await this.mutationReceipt(launchId)
+      if (prior && JSON.stringify(prior.args) !== JSON.stringify(launchArgs)) throw new Error('Visible agent launch identity was reused with different arguments')
+      if (prior?.status === 'pending') throw new Error('Visible agent launch receipt is unconfirmed; inspect the existing window. No second agent was launched.')
+      if (prior?.status === 'failed') throw rejected(prior.error ?? 'The guarded Claude launch for this attempt was refused')
+      let owned = record(prior?.result?.pipelineOwnedTerminal) as Partial<OwnedTerminal>
+      if (!prior) {
+        await this.journal.put(entry)
+        let launched: Record<string, unknown>
+        try { launched = await this.call(launchArgs, 60_000) }
+        catch (error) {
+          await this.journal.put({ ...entry, error: error instanceof Error ? error.message : String(error) })
+          throw error
+        }
+        await this.journal.put({ ...entry, result: launched })
+        const handle = record(launched.terminal).handle
+        if (typeof handle !== 'string') throw new Error('Orca did not return the guarded Claude terminal; inspect the workspace before retrying.')
+        let shown = record((await this.call(['terminal', 'show', '--terminal', handle])).terminal)
+        for (let attempt = 0; shown.agentIdentity !== 'claude' && attempt < 300; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 100))
+          shown = record((await this.call(['terminal', 'show', '--terminal', handle])).terminal)
+        }
+        if (shown.handle !== handle || typeof shown.incarnationId !== 'string' || typeof shown.worktreeId !== 'string' || shown.worktreePath !== target.path || shown.agentIdentity !== 'claude' || shown.connected !== true || shown.writable !== true) {
+          // No worker-start was sent: the terminal shows why Claude did not start.
+          await this.journal.put({ ...entry, status: 'failed', error: 'Claude did not start under the verified identity; the guarded terminal was left open for inspection and no task input was sent.' })
+          throw rejected('Claude did not start under the verified identity; the guarded terminal was left open for inspection and no task input was sent.')
+        }
+        await this.call(['terminal', 'wait', '--terminal', handle, '--for', 'tui-idle', '--timeout-ms', '30000'], 35_000)
+        const after = await this.verifyClaudeIdentity()
+        if (!after.ok || after.accountId !== identity.accountId || after.email !== identity.email || after.organizationUuid !== identity.organizationUuid || after.home !== identity.home) {
+          await this.call(['terminal', 'close', '--terminal', handle]).catch(() => undefined)
+          await this.journal.put({ ...entry, status: 'failed', error: 'The saved Claude account changed while the guarded terminal started' })
+          throw rejected('The saved Claude account changed while the guarded terminal started; it was closed and no task input was sent.')
+        }
+        owned = { handle, incarnationId: shown.incarnationId, worktreeId: shown.worktreeId, worktreePath: shown.worktreePath, runId: run.runId, taskId, agent: 'claude' }
+        await this.journal.put({ ...entry, status: 'completed', result: { ...launched, pipelineOwnedTerminal: owned } })
+      }
+      if (typeof owned.handle !== 'string') throw new Error('Guarded terminal receipt is incomplete; no task input was sent')
+      terminal = owned.handle
+    }
+    const args = ['orchestration', 'worker-start', '--run', run.runId, '--from', run.coordinatorHandle, '--task', taskId, '--terminal', terminal, '--worktree', target.selector]
+    if (run.visibleWorkers) args.push('--keep-open')
+    if (retryOf) args.push('--retry-of', retryOf)
+    const result = await this.mutate(args, 180_000, requestId)
+    const id = record(result.dispatch).id ?? result.dispatchId ?? result.dispatch_id ?? record(result.worker).id ?? record(result.launch).dispatchId
+    if (typeof id !== 'string') throw new Error(`Orca did not return a Dispatch ID for ${step.id}`)
     return id
   }
 

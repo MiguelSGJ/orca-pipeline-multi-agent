@@ -125,6 +125,8 @@ export type PipelineTask = {
   revisionPending?: boolean
   history?: TaskRevision[]
   repairPending?: boolean
+  /** Last time a running guarded worker's identity was re-proven. */
+  identityCheckedAt?: string
 }
 
 export type TaskRevision = { revision: number; taskId: string; status: StepStatus; agent: string; attempts: Attempt[]; data?: StructuredData; error?: string; skipReason?: string; gateId?: string }

@@ -11,6 +11,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { ArtifactStore } from './artifacts'
 import { BeadsClient } from './beads'
 import { OrcaClient } from './cli'
+import { parseClaudeIdentityPolicy } from '../packages/core/account-policy'
 import { Coordinator, assertRunVersions } from './coordinator'
 import { readModelCatalog } from './model-catalog'
 import { discoverAgents } from './agents'
@@ -65,7 +66,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   let affectedRuns: Set<string> | undefined
   const isBlocked = (id?: string) => !!recoveryWarning && (!affectedRuns || !id || affectedRuns.has(id))
   let recovering = true
-  const client = new OrcaClient(undefined, undefined, new StorageMutationJournal(orca.storage))
+  // Fail closed until settings are read: an incomplete policy refuses Claude launches.
+  let claudeIdentity = parseClaudeIdentityPolicy({})
+  const client = new OrcaClient(undefined, undefined, new StorageMutationJournal(orca.storage), { claudeIdentity: () => claudeIdentity })
   const remote = new PairedProjects(client)
   const terminalBridge = new TerminalRunBridge(undefined, undefined, remote)
   const beadsFor = (workspacePath: string) => new BeadsClient(workspacePath, undefined, beadsExecutable)
@@ -573,6 +576,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const applySettings = async () => {
     const settings = await orca.settings.get()
+    claudeIdentity = parseClaudeIdentityPolicy(settings)
     beadsEnabled = settings.beadsEnabled === true
     coordinatorDeps.beadsFor = beadsEnabled ? beadsFor : undefined
     if (typeof settings.beadsExecutable === 'string' && settings.beadsExecutable.trim()) {

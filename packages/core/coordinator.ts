@@ -24,6 +24,7 @@ type Deps = {
 }
 
 const ACTIVE = new Set(['running', 'retrying'])
+const GUARD_RECHECK_MS = 30_000
 const DONE = new Set(['completed', 'succeeded', 'success', 'done'])
 const FAILED = new Set(['failed', 'stopped', 'cancelled', 'canceled'])
 
@@ -367,6 +368,10 @@ export class Coordinator {
             task.activityObservedAt = now()
             changed = true
           }
+          if (await this.enforceGuardedIdentity(run, task)) {
+            changed = true
+            continue
+          }
           if (await this.handleLiveLimit(run, step, task)) {
             changed = true
             continue
@@ -604,6 +609,31 @@ export class Coordinator {
       }
     }
     await this.syncBead(run, task)
+  }
+
+  // Fail closed: a guarded worker whose identity can no longer be proven is
+  // stopped and its step fails. It is never handed to another agent or account
+  // automatically; only an explicit retry starts a new, re-verified launch.
+  private async enforceGuardedIdentity(run: PipelineRun, task: PipelineTask): Promise<boolean> {
+    const last = task.attempts.at(-1)
+    const client = this.deps.client
+    if (!last || last.status !== 'running' || !client.guardsAgent?.(last.agent)) return false
+    if (task.identityCheckedAt && Date.now() - Date.parse(task.identityCheckedAt) < GUARD_RECHECK_MS) return false
+    const verdict = client.verifyGuardedAttempt
+      ? await client.verifyGuardedAttempt(run.runId, task.taskId).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message : String(error) }))
+      : { ok: false, reason: 'This backend cannot re-verify guarded workers' }
+    task.identityCheckedAt = now()
+    if (verdict.ok) return false
+    last.output = await client.workerOutput(last.dispatchId).catch(() => last.output ?? '')
+    await client.stopWorker(last.dispatchId).catch((error: unknown) => this.deps.log(`Identity stop ${last.dispatchId}: ${error instanceof Error ? error.message : String(error)}`))
+    last.status = 'failed'; last.finishedAt = now(); last.reason = 'identity'
+    last.failure = { version: 1, phase: 'executor', kind: 'auth', message: verdict.reason ?? 'Identity not verified' }
+    task.status = 'failed'; task.activity = 'stopped'; task.waitReason = undefined
+    task.error = `Stopped for account safety: ${verdict.reason ?? 'identity not verified'}`
+    await this.captureAttempt(run, task, last)
+    await this.syncBead(run, task)
+    await this.captureTaskState(run, task)
+    return true
   }
 
   private async handleLiveLimit(run: PipelineRun, step: ScenarioStep, task: PipelineTask): Promise<boolean> {
