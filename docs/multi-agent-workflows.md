@@ -24,6 +24,8 @@ Before each Claude worker starts:
 
 The guard never touches Claude sessions you start yourself, and never redirects one to another account.
 
+**Residual risk.** Claude Code checks the credential at startup. If the authorised login expires during a long session, Claude Code can fall back to another saved credential, such as an active `ant auth login` profile in `~/.config/anthropic`, billed to that profile's organization. The guard removes `ANTHROPIC_PROFILE` but not an active profile file. Keep no other organization's profile on the machine. If the organization must be enforced machine-wide, `forceLoginOrgUUID` in managed settings does that, but it also blocks every other account on the machine.
+
 Claude steps on paired or remote hosts are refused, because the guard can only verify this machine. The console client (`bin/pipeline`) reads `AGENT_PIPELINE_CLAUDE_IDENTITY_POLICY`, `AGENT_PIPELINE_CLAUDE_ACCOUNT_ID`, `AGENT_PIPELINE_CLAUDE_ACCOUNT_EMAIL` and `AGENT_PIPELINE_CLAUDE_ORGANIZATION_UUID`; without them it refuses Claude.
 
 ## 2. Wait for quota instead of failing

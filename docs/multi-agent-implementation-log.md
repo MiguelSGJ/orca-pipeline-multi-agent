@@ -98,6 +98,9 @@ types), so they can be submitted as separate PRs only in this order.
   shell function with Orca's pointer unset, which takes the function's own-folder branch).
 - Guarded Claude starts with Claude Code's default permission mode, not Orca's configured one.
 - Shells other than POSIX sh/bash/zsh refuse to parse the guard: the launch fails closed.
+- Residual: if the personal login expires mid-session, Claude Code may fall back to another saved
+  credential (an active `ant auth login` profile). The guard checks at start and every 30 s through Orca's
+  record, not Claude's in-session credential. Documented in docs/multi-agent-workflows.md.
 
 ## Handoff
 
