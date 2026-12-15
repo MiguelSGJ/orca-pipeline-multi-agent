@@ -1516,6 +1516,20 @@ function AttemptsView({ run }: { run: PipelineRun }) {
             </Stack>
           </Callout>
         ) : null}
+        {task.quotaWait ? (
+          <Callout tone="warning" title={t("Waiting for quota")}>
+            <Stack gap="xs">
+              <Text>{task.waitReason ?? task.quotaWait.reason}</Text>
+              <Text size="xs">{t("The step keeps its worktree, checkpoints and attempts while it waits.")}</Text>
+              <Row gap="sm">
+                <Button size="sm" variant="outline" icon="next" disabled={read(busy)} onPress={() => action(async () => {
+                  const answer = await plugin.request('run.quota-resume', { id: run.id, stepId: step.id })
+                  update(data, previous => mergeRun(previous, answer.run))
+                })}>{t("Resume now")}</Button>
+              </Row>
+            </Stack>
+          </Callout>
+        ) : null}
         {last?.status === 'running' && step.fallback.length ? (
           <Button
             size="sm"
@@ -1608,6 +1622,7 @@ function RunDependencies({ run }: { run: PipelineRun }) {
             {task?.unconfirmedStart ? <Text tone="warning" size="sm">{t("Launch unconfirmed")}</Text> : null}
             {task?.skipReason ? <Text muted size="xs">{diagnosis(task.skipReason)}</Text> : null}
             {task?.status === 'running' && task.waitReason ? <Text size="xs">{task.waitReason}</Text> : null}
+            {task?.quotaWait ? <Text tone="warning" size="xs">{t("Waiting for quota")}</Text> : null}
             {dispatch ? <Button size="sm" onPress={() => openRun(run, dispatch)}>{run.controller === 'terminal' && run.backend === 'local' ? t("Open agent log") : t("Open {0} session", task.agent)}</Button> : null}
             {step.needs.length ? <Stack gap="xs">
               <Text muted size="xs">{step.join === 'all_settled' ? t("↓ After all finish:") : t("↓ After all succeed:")}</Text>

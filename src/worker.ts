@@ -567,6 +567,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     await coordinator.resolveGate(id, stepId, resolution)
     return json({ run: coordinator.get(id) })
   })
+  orca.panels.handle('run.quota-resume', async ({ id, stepId }) => {
+    await initialize(false, id)
+    await coordinator.resumeQuotaWait(id, stepId)
+    return json({ run: coordinator.get(id) })
+  })
   orca.panels.handle('run.switch-agent', async ({ id, stepId }) => {
     await initialize(false, id)
     if (terminalBridge.get(id)) throw new Error('Переключите активного исполнителя из консоли после подтверждённой остановки')
