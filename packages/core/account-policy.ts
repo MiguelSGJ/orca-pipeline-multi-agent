@@ -34,6 +34,7 @@ export type ClaudeAccountsSnapshot = {
   accounts: ClaudeAccountRecord[]
   activeAccountId: string | null
   systemDefaultHome?: string
+  systemDefaultEmail?: string
 }
 
 export type ClaudeIdentityRefusal =
@@ -130,7 +131,8 @@ export function claudeAccountsFromList(value: unknown): ClaudeAccountsSnapshot |
   return {
     accounts,
     activeAccountId: optionalString(state.activeAccountId) ?? null,
-    systemDefaultHome: optionalString(state.systemDefaultHome)
+    systemDefaultHome: optionalString(state.systemDefaultHome),
+    systemDefaultEmail: optionalString(state.systemDefaultEmail)
   }
 }
 

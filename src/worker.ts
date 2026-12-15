@@ -21,7 +21,7 @@ import { GhPrClient } from './pr'
 import { StorageMutationJournal } from './mutations'
 import { listScenarios, openScenario, saveScenario } from './scenarioFiles'
 import { parseScenario, workspaceRestrictionConflicts } from './scenario'
-import { CodexUsageReader } from './usage'
+import { OrcaUsageReader } from './usage'
 import { PairedProjects, paired } from './paired-projects'
 import { TerminalRunBridge } from './terminal-bridge'
 import { ChunkedJsonStorage } from '../packages/core/chunked-storage'
@@ -78,7 +78,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   const coordinatorDeps: ConstructorParameters<typeof Coordinator>[0] = {
     client,
-    usage: new CodexUsageReader(),
+    // Orca's own usage readings; Codex falls back to `codex app-server` only for the ~/.codex login.
+    usage: new OrcaUsageReader((args, timeoutMs) => client.call(args, timeoutMs), () => claudeIdentity),
     artifacts: {
       save: (run, task, attempt) => new ArtifactStore(run.workspacePath).save(run, task, attempt),
       saveState: (run, task) => new ArtifactStore(run.workspacePath).saveState(run, task)

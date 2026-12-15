@@ -11,7 +11,7 @@ export type UsageWindow = {
 export type UsageReader = {
   read(agent: string): Promise<UsageWindow[]>
   /** Optional richer reading; unknown whenever the source has no reliable data. */
-  availability?(agent: string): Promise<Availability>
+  availability?(agent: string, threshold?: number): Promise<Availability>
 }
 
 export function usageIsExhausted(windows: UsageWindow[], now: number, threshold: number, staleAfterMs = 300_000): boolean {

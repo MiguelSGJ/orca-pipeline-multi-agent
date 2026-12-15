@@ -721,7 +721,7 @@ export class Coordinator {
     for (const agent of quotaCandidates(step, task.attempts)) {
       try {
         result[agent] = this.deps.usage.availability
-          ? await this.deps.usage.availability(agent)
+          ? await this.deps.usage.availability(agent, threshold)
           : availabilityFromWindows(await this.deps.usage.read(agent), Date.now(), threshold)
       } catch (error) {
         result[agent] = { state: 'unknown', detail: 'usage read failed: ' + (error instanceof Error ? error.message : String(error)) }
