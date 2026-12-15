@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "agent-pipeline",
-  "name": "Agent Pipeline",
-  "version": "0.5.0",
-  "description": "Plan coding tasks in YAML or on a visual map, run them across agents, and send changes to a second agent for review. If an agent hits its quota, a fallback can pick up the work.",
+  "name": "Agent Pipeline · Codex + Claude",
+  "version": "0.6.0",
+  "description": "Agent Pipeline with Codex and Claude: failover, quota waits, return to the primary agent, independent reviews and a Claude identity guard. Based on Agent Pipeline 0.5.0 by Alexander-64.",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -132,7 +132,6 @@
       "kind": "workspace:write"
     }
   ],
-  "publisher": "alexander-64",
   "license": "MIT",
   "screenshots": [
     {
@@ -150,5 +149,7 @@
       "alt": "Completed simulated run in Orca showing a failed Codex quota attempt, a completed Claude retry and a completed Kimi Evidence Gate.",
       "caption": "Simulated quota failover followed by independent review."
     }
-  ]
+  ],
+  "repository": "https://github.com/MiguelSGJ/orca-pipeline-multi-agent",
+  "homepage": "https://github.com/MiguelSGJ/orca-pipeline-multi-agent"
 }

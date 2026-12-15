@@ -1,142 +1,169 @@
-# Agent Pipeline
+# Agent Pipeline · Codex + Claude
 
-**English** · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
+**Português** · [Русский](README.ru.md) · [README original (English)](docs/upstream-README.md)
 
-Plan a multi-agent task in Orca, see which steps can run together, and follow each agent through to its result. You can start with a template, ask a planner to draft a workflow, or open an existing `.pipeline.yaml` file.
+Plugin do [Orca](https://github.com/stablyai/orca) que coordena **Codex** e **Claude Code** num mesmo fluxo de trabalho. Ele é baseado no [Agent Pipeline 0.5.0](https://github.com/Alexander-64/orca-pipeline), de Alexander-64. Tudo roda dentro do Orca: o painel Agent Pipeline, as configurações do plugin e a orquestração nativa (worktrees, terminais, tarefas e decision gates). Nenhum agente coordena a execução, então nenhuma franquia é gasta com coordenação.
 
-**New in 0.5.0** · Create projects on a selected host, edit prepared SDD workflows and attach to runs from project history. [Release notes](docs/release-0.5.0.md)
+> **Situação:** o código foi validado com a suíte de testes do projeto, mas ainda não foi testado com Orca, Codex e Claude reais. Veja [O que foi e o que não foi testado](#o-que-foi-e-o-que-não-foi-testado) antes de usar em trabalho importante.
 
-## Run a configured SDD project
+## O que este plugin acrescenta ao Agent Pipeline
 
-This example uses a sample **Developer Portal** project. The task is to update the installation guide and verify its links.
+| Recurso | O que faz |
+| --- | --- |
+| Conta Claude exclusiva | Workers Claude só iniciam com a conta pessoal autorizada, confirmada pelo Orca e pelo próprio Claude Code. Na dúvida, o lançamento é bloqueado; nada é redirecionado. |
+| Failover Codex ↔ Claude | Quando um agente atinge o limite de uso, o outro continua na mesma worktree, a partir de um checkpoint. |
+| Espera pela quota | Se todos os agentes estão no limite, a etapa espera em vez de falhar e retoma quando há disponibilidade confirmada. |
+| Leitura proativa de quota | Usa as leituras de uso que o próprio Orca já faz, com horário de renovação quando o provedor o publica. |
+| Retorno ao agente principal | O Codex é o principal por padrão. Quatro políticas definem quando o trabalho volta para ele. |
+| Revisão independente | Quem trabalhou num artefato nunca o revisa, mesmo depois de um failover. Sem revisor independente, o Orca pede revisão humana. |
+| 8 templates | Failover sequencial, revisão cruzada, revisão inversa, arquiteto → construtor, desenvolvimento paralelo, correção de bug com validação, consenso e workflow personalizado. |
 
-### 1. Choose the project and task
+## Requisitos
 
-Open **Project**, select **Developer Portal**, choose **New development** and describe the change. **Launch settings** shows the host and repository revisions. Choose **Review steps** to prepare the working copy.
+- Orca **1.4.248** ou mais novo; testado contra o código-fonte da versão 1.4.310.
+- Claude Code **2.1.268** ou mais novo. A verificação de identidade usa o campo `configDirectory` do `claude auth status`.
+- Codex CLI instalado e logado.
+- Shell do terminal do Orca compatível com POSIX: zsh, bash ou sh. Em outros shells, o lançamento do Claude falha fechado.
+- Node.js 22.19 ou mais novo, só para desenvolver e rodar os testes.
 
-![English Project tab with Developer Portal selected, three pipeline templates and the documentation task](https://raw.githubusercontent.com/Alexander-64/orca-pipeline/main/docs/images/sdd-project-en.png)
-
-### 2. Review the steps before launch
-
-The **Steps** tab shows the order of work. Here the audit runs first, the edit depends on the audit, and link verification runs last. Select a **Pipeline step** to inspect its instructions and acceptance check. Edit **Scenario YAML** to change the workflow, then open **Launch**.
-
-![English Steps tab showing three execution waves, the selected audit step and editable scenario YAML](https://raw.githubusercontent.com/Alexander-64/orca-pipeline/main/docs/images/sdd-steps-en.png)
-
-### 3. Inspect the result
-
-Open **Results** to see how far the run got. In this example, two steps completed and `npm run check:links` exited with code 1. The final report identifies the broken README link and the file it moved to. **Inspect step** opens the step that produced the report.
-
-![English Results tab showing two completed steps and a link check that points to the moved setup guide](https://raw.githubusercontent.com/Alexander-64/orca-pipeline/main/docs/images/sdd-results-en.png)
-
-**Browse all runs** opens the project's history across its working copies. For terminal-backed runs, **Open pipeline terminal** attaches to the selected run and **Open agent log** opens the recorded attempt on its execution host. [Host template configuration](README.en.md)
-
-The first launch uses **This machine**. To work locally while a saved host is offline, select **Host → This machine** on the catalog screen. If the paired host is offline, the panel shows **Project catalog unavailable**. Reconnect to the host and click **Retry** to reopen its projects, pipelines and run history.
-
-## Create a project
-
-In **New run → 1. Project**, select the host and click **New project**. Enter a name, pick **Empty folder** or a project template offered by that host, and click **Create project**. The panel selects the new workspace. Use **Add existing project** for a repository or folder already on the host. On a newly paired host, register one existing folder first so Orca can open a terminal there. Paired hosts need a matching Pipeline CLI.
-
-The default project directory is `~/OrcaProjects`. Host operators can configure the directory and templates in `~/.config/agent-pipeline/projects.json`. Each template has an ID, a display label and a fixed command argument array. The first argument is an absolute executable path. The plugin appends the new destination path as the last argument. The command creates that directory and prepares its contents.
-
-```json
-{
-  "directory": "/srv/projects",
-  "templates": [
-    {"id": "service", "label": "Service", "command": ["/opt/team/bin/prepare-service"]}
-  ]
-}
-```
-
-## First run
-
-1. Open **Agent Pipeline** and choose **New run**. Select a project and describe the task and its acceptance checks.
-2. To reuse a team workflow, expand **Repository scenarios** in **Project**, browse `pipelines/` and open a YAML file. **Save file** writes the edited draft back to the same project. [Example release workflow](pipelines/release.yaml)
-3. In **Steps and agents**, read the graph from top to bottom. Independent steps can start together. Select a step to edit its dependencies, primary agent, fallback order and optional reviewer. Model and effort choices come from the available Orca catalog.
-4. In **Launch**, expand **Run preview** to inspect agent order, review steps and acceptance commands. Check the working folder. A separate Git workspace starts from the current commit. To include uncommitted changes, select the original working folder. Choose **Start run**.
-5. Follow progress in the monitor. Select a step to open its agent session, answer a question or inspect a failed check. **View result** opens the final output. Partial results are available while a run is in progress.
-
-For a local project with a running standalone supervisor, turn off the separate-workspace option and choose **Start with local executors** on the Launch tab. This uses the project’s configured executors and keeps progress, approvals and results in the panel. Start the supervisor once with `pipeline status` in that project.
-
-### Run on a paired Orca host
-
-Install the matching Pipeline CLI in the paired host's terminal PATH and register the remote project with Orca. In **New run → Project → Host**, select the host and its project. Open a file from **Repository scenarios** and choose **Start on selected host**. The project executors run on that machine. A step using project executors selects the current worktree and local placement, relative to the selected host. **Results** shows the recorded attempts. To reconnect, select the host and project again and open its run under **Browse all runs**.
-
-Use the run selector at the top to return to another project’s history. Saved runs keep their original parameters. **New run** opens an editable draft. If a launch is unconfirmed, **Diagnose and continue** checks the launch journal and existing agent sessions.
-
-The interface starts in English. Choose **Русский** in **English / Русский** at the top of the panel. Orca saves the preference for the panel and graph editor. Your YAML, step titles, agent replies and command output keep their original text.
-
-## Reuse, rehearse and review
-
-In **Project → Reusable scenarios**, select the audit template and enter a focus, such as the installation section of the README. **Create draft from template** opens the three steps in the editor. To save your own template, put parameters such as `{{focus}}` in the objective, a step title or its instructions, give the scenario a unique name and choose **Save draft as template**. The library persists across projects. `{{project}}` uses the selected project's folder.
-
-In **Launch → Rehearse branches**, enter sample JSON outputs or mark a step as failed. The preview uses the execution engine’s condition and join rules and identifies manual approvals. The simulation assumes approvals are granted. During a real run, select a step and expand a handoff to see the previous report, the recorded reason, a checkpoint excerpt and both native sessions.
-
-In **Results → Compare two runs**, choose a baseline, then open the other run from history. Expand a step to inspect changed report lines, recorded checks, file lists and the original step definition from each run.
-
-For a Git project, launch into a separate worktree. After a successful run, **Results → Review worktree changes** previews the patch. Acceptance stages the reviewed files in the source project. The source must still be at the original commit and the affected paths must be clean. The standalone CLI supports the same flow for its local backend:
+## Instalação
 
 ```sh
-pipeline run -C ./repo -f plan.yaml --isolated ../candidate --watch
-pipeline diff -C ./repo --isolated ../candidate --run RUN_ID
-pipeline accept -C ./repo --isolated ../candidate --run RUN_ID --digest SHA256_FROM_DIFF
+orca plugin install MiguelSGJ/orca-pipeline-multi-agent --json
 ```
 
-The copy starts at the source commit. Preview includes ordinary new, changed and deleted UTF-8 text files. Runtime directories, ignored new files and root `node_modules` are excluded. The review limit is 512 KiB. Git retains the copy for further inspection. You can inspect the staged result with `git diff --cached` before committing.
+O Orca mostra o editor, a versão e os acessos pedidos. Leia a lista e só então aprove com o comando `--approve <fingerprint>` que o Orca imprimir. Se você já usa o Agent Pipeline original, desative-o antes para não ter dois painéis iguais.
 
-## Install
-
-On Orca 1.4.263, install the versioned plugin from GitHub:
+Para instalar a partir de uma cópia local:
 
 ```sh
-orca plugin install Alexander-64/orca-pipeline@v0.5.0 --json
+git clone https://github.com/MiguelSGJ/orca-pipeline-multi-agent
+cd orca-pipeline-multi-agent
+npm ci
+orca plugin dev load .
 ```
 
-Orca shows the publisher, version and requested access. Review the details, then use the approval command printed by Orca. On the minimum supported version, Orca 1.4.248, extract the plugin ZIP from the release and run `orca plugin dev load ./agent-pipeline`. [Download the release](https://github.com/Alexander-64/orca-pipeline/releases/tag/v0.5.0)
+## Configuração (faça antes do primeiro uso)
 
-The trusted worker runs as your OS user, can open workspaces and terminals, and uses configured agent accounts. It reads the local model catalog to populate model choices. It stores run history and launch receipts in Orca plugin storage, and writes plan documents and attempt artifacts under `.agent-pipeline/` in the project. Review agent output and paths before sharing run data.
+### 1. Identifique sua conta pessoal do Claude no Orca
 
-The built-in **Tasks** tab works without external tools. To sync issues with Beads, configure `bd` in your project and enable **External Beads tracker** under **Settings → Plugins → Agent Pipeline**. Workflows that explicitly request pull request operations require an authenticated `gh` CLI.
+```sh
+orca account list --agent claude --json
+```
 
-## Workflow example
+Anote o `id`, o `email` e o `organizationUuid` da sua conta **pessoal**. Se ela ainda não estiver no Orca, adicione com `orca account add --agent claude`.
+
+### 2. Configure o plugin
+
+Abra **Orca → Settings → Plugins → Agent Pipeline** e preencha:
+
+| Configuração | Valor |
+| --- | --- |
+| Claude identity policy | `Enforce` (padrão; mantenha) |
+| Authorised Claude account id | o `id` da conta pessoal |
+| Authorised Claude account email | o `email` dela |
+| Authorised Claude organization UUID | o `organizationUuid` dela |
+
+Enquanto algum campo estiver vazio, toda etapa com Claude é recusada.
+
+### 3. Recomendações para o Orca
+
+- **Desligue a troca automática de contas do Claude** e deixe a conta pessoal selecionada.
+- Se possível, **não mantenha outras contas Claude salvas no Orca**, como uma conta corporativa. Com outra conta visível, o plugin não lê a quota do Claude, para nunca provocar leituras dessa outra conta, e o Claude passa a ser tratado como "quota desconhecida".
+- **Remova do perfil do shell** variáveis como `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` e `CLAUDE_CODE_OAUTH_TOKEN`. O plugin já as remove nos terminais que ele cria, mas suas outras sessões ainda as herdam.
+
+## Como usar
+
+1. Abra o painel **Agent Pipeline** no Orca e escolha **New run**.
+2. Em **Template**, escolha um dos templates multiagente ou escreva o seu `.pipeline.yaml`.
+3. Troque os comandos de aceitação (`npm test`) pelos testes do seu projeto.
+4. Em **Launch**, revise o plano e clique em **Start run**.
+
+Durante a execução, o painel mostra:
+
+- **Waiting for quota**, quando uma etapa espera por quota. O botão **Resume now** força a retomada com o primeiro agente que não esteja comprovadamente sem quota.
+- **Working on the substitute agent**, quando o agente substituto está no lugar do principal. O botão **Return to primary** devolve as próximas etapas ao principal.
+- **Decision required**, quando nenhum agente pode revisar de forma independente e você precisa decidir.
+
+### Templates
+
+| Template | Estratégia |
+| --- | --- |
+| Sequential failover | Codex trabalha; o Claude assume no limite; espera pela quota; volta ao Codex na próxima etapa. |
+| Cross review | Codex implementa, Claude revisa e o Codex corrige (até 2 rodadas). |
+| Reverse review | Claude implementa, Codex revisa e o Claude corrige. |
+| Architect → builder | Claude projeta (arquitetura, contratos e plano), Codex implementa, revisão independente do código e checagem de aderência ao projeto. |
+| Parallel development | Contrato compartilhado, depois backend (Codex) e frontend (Claude) em worktrees separadas, e por fim integração com testes. Nunca faz merge na branch principal. |
+| Bug fix → validation | Codex reproduz e corrige; o Claude valida a causa raiz, o teste de regressão e os efeitos colaterais. |
+| Consensus | Codex e Claude escrevem propostas independentes, que são comparadas por critérios objetivos; você confirma a decisão. |
+| Custom workflow | Modelo comentado com todas as opções combinadas. |
+
+### Opções novas do `.pipeline.yaml`
 
 ```yaml
-name: inspect-project
-objective: Review the project layout and verify the findings
+agentPriority: [codex, claude]   # ordem de preferência dos agentes de cada etapa
+returnPolicy: next-step          # next-step | after-workflow | stay | manual
+quotaWait: { maxWaitMinutes: 720, recheckMinutes: 5 }   # esperar em vez de falhar
 steps:
-  - id: inspect
-    title: Inspect the project
-    spec: Summarize the project layout and cite the files you read.
-    agent: codex
-    acceptance: [git status]
-  - id: review
-    title: Verify the summary
-    needs: [inspect]
-    spec: Check the cited files and report inaccuracies.
-    agent: claude
-    acceptance: [git status]
+  - id: validar
+    independentOf: [implementar] # o agente não pode ter trabalhado nessas etapas
 ```
 
-## Codex and Claude together
+| `returnPolicy` | Comportamento |
+| --- | --- |
+| `next-step` | Volta ao principal na próxima etapa ou tentativa, assim que ele estiver disponível (padrão). |
+| `after-workflow` | O substituto fica até o fim desta execução. |
+| `stay` | O substituto continua nas execuções seguintes até você clicar em **Return to primary**. |
+| `manual` | O substituto fica nesta execução até você clicar em **Return to primary**. |
 
-Bind Claude workers to one authorised account, wait for quota instead of failing, choose when work returns to the primary agent, and keep reviews independent after a failover. Eight ready templates cover failover, cross and reverse review, architect → builder, parallel worktrees, bug-fix validation, consensus and a documented custom workflow. [Multi-agent workflows](docs/multi-agent-workflows.md)
+Nenhum agente é interrompido no meio de uma alteração: a ordem vale só para o próximo início.
 
-## Architecture and development
+O guia completo, com a classificação de limites e o comportamento com o Orca fechado, está em [docs/multi-agent-workflows.md](docs/multi-agent-workflows.md).
 
-The Orca panel and graph editor use a shared TypeScript DAG engine. The optional standalone terminal client uses the same engine with its own runtime and storage. The plugin can display terminal-owned runs and route commands back to their owning process. [Architecture and data flow](docs/architecture.md)
+## Segurança da conta Claude
 
-To develop the plugin or build the standalone client, use the main branch with Node.js 22.19 or later and the Orca CLI. [Development source](https://github.com/Alexander-64/orca-pipeline/tree/main)
+- O plugin nunca lê arquivos de credenciais nem o Keychain. Ele usa o registro de contas do Orca e o `claude auth status`.
+- Sessões do Claude que você abre manualmente no Orca não são afetadas nem redirecionadas.
+- Etapas Claude em hosts remotos ou pareados são recusadas.
+- Se o registro da conta mudar, ou se o terminal do worker for reiniciado, o worker é parado e a etapa falha. Nunca há troca automática para outra conta.
+- **Risco residual:** se o login pessoal expirar no meio de uma sessão longa, o Claude Code pode passar a usar outra credencial salva na máquina, como um perfil `ant auth login` ativo. Não mantenha perfis de outra organização na máquina.
+
+## O que foi e o que não foi testado
+
+| Testado (simulação) | Ainda não testado com o Orca e os agentes reais |
+| --- | --- |
+| Suíte do plugin com o runner do `orca plugin test`: 315 testes passando | Se o Orca reconhece o terminal protegido como agente Claude |
+| `test:terminal`: 145 testes (1 teste instável, que também falha no projeto original) | `orca terminal create --command` executado no shell de login com a função `claude` do Orca |
+| Verificação de identidade executada em `bash` e `sh` reais, com um `claude` simulado | Registro de revisão humana via `task-update --status completed` |
+| Templates com o parser real, o ensaio de ramos e o seletor do painel | Mensagens de limite exatas das versões atuais do Codex e do Claude |
+
+Antes de usar, rode na sua máquina:
 
 ```sh
 npm ci
 orca plugin types . --json
-npm run typecheck
-npm test
-npm run check
-npm run test:release
-npm run build:release
-orca plugin validate dist/agent-pipeline --json
+npx tsc -p .
+orca plugin test . --json
+npm run test:terminal
+orca plugin validate . --json
+orca plugin check . --json
 ```
 
-For the standalone client, run `npm run build:terminal` and `node bin/pipeline.mjs --help`. Agent availability, login and remote execution depend on your environment.
+## Desenvolvimento
 
-Maintained by [Alexander-64](https://github.com/Alexander-64). Distributed under the [MIT license](LICENSE). The vendored YAML parser retains its [upstream license](vendor/yaml/LICENSE).
+O código segue a arquitetura do projeto original: o motor fica em `packages/core` e o plugin em `src`. Os módulos novos são:
+
+| Módulo | Função |
+| --- | --- |
+| `packages/core/account-policy.ts` | Identidade do Claude e o comando protegido de lançamento |
+| `packages/core/quota-wait.ts` | Espera pela quota e orçamento de tentativas |
+| `packages/core/provider-usage.ts` | Leituras de uso do Orca |
+| `packages/core/agent-priority.ts` | Prioridade e políticas de retorno |
+| `packages/core/review-independence.ts` | Contribuidores e revisão independente |
+| `src/workflow-templates.ts` | Os 8 templates |
+
+O registro técnico (decisões, resultados e pendências) está em [docs/multi-agent-implementation-log.md](docs/multi-agent-implementation-log.md).
+
+## Créditos e licença
+
+Baseado no [Agent Pipeline](https://github.com/Alexander-64/orca-pipeline), © 2026 Alexander-64, sob licença MIT. Este projeto mantém a mesma [licença MIT](LICENSE). Não é afiliado a Anthropic, OpenAI nem Stably (Orca).

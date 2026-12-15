@@ -1,6 +1,6 @@
 {
-  "name": "orca-agent-pipeline",
-  "version": "0.5.0",
+  "name": "orca-pipeline-multi-agent",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -38,11 +38,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Alexander-64/orca-pipeline.git"
+    "url": "https://github.com/MiguelSGJ/orca-pipeline-multi-agent.git"
   },
-  "homepage": "https://github.com/Alexander-64/orca-pipeline",
+  "homepage": "https://github.com/MiguelSGJ/orca-pipeline-multi-agent",
   "bugs": {
-    "url": "https://github.com/Alexander-64/orca-pipeline/issues"
+    "url": "https://github.com/MiguelSGJ/orca-pipeline-multi-agent/issues"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
