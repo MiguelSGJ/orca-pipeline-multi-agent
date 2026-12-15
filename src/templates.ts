@@ -1,3 +1,4 @@
+import { MULTI_AGENT_TEMPLATES } from './workflow-templates'
 import { DEFAULT_SCENARIO } from './types'
 import type { Language } from './i18n'
 
@@ -125,4 +126,5 @@ steps:
 `
 
 export const defaultScenario = (language: Language) => language === 'ru' ? DEFAULT_SCENARIO : englishDefault
-export const scenarioTemplate = (id: string, language: Language) => (language === 'ru' ? SCENARIO_TEMPLATES : englishTemplates)[id]
+// Multi-agent templates are English-only; the Russian picker falls back to them.
+export const scenarioTemplate = (id: string, language: Language) => (language === 'ru' ? SCENARIO_TEMPLATES : englishTemplates)[id] ?? MULTI_AGENT_TEMPLATES[id]

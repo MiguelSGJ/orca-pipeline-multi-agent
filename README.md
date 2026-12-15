@@ -116,6 +116,10 @@ steps:
     acceptance: [git status]
 ```
 
+## Codex and Claude together
+
+Bind Claude workers to one authorised account, wait for quota instead of failing, choose when work returns to the primary agent, and keep reviews independent after a failover. Eight ready templates cover failover, cross and reverse review, architect → builder, parallel worktrees, bug-fix validation, consensus and a documented custom workflow. [Multi-agent workflows](docs/multi-agent-workflows.md)
+
 ## Architecture and development
 
 The Orca panel and graph editor use a shared TypeScript DAG engine. The optional standalone terminal client uses the same engine with its own runtime and storage. The plugin can display terminal-owned runs and route commands back to their owning process. [Architecture and data flow](docs/architecture.md)

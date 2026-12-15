@@ -45,6 +45,7 @@ import { agentOptions } from './agents'
 import { parseScenario, serializeScenario, workspaceRestrictionConflicts } from './scenario'
 import { waves, validateGraph, patchStep, insertStep, deleteStep } from './editor'
 import { defaultScenario, scenarioTemplate } from './templates'
+import { MULTI_AGENT_TEMPLATE_LABELS } from './workflow-templates'
 import { summarizeRun, type RunSummary, type Dashboard, type Workspace, type PipelineRun, type PlannerRun, type Scenario, type StepStatus, type RecoveryReport } from './types'
 import { appendCondition, conditionLabel, conditionValue, filterCondition, parseCondition, parseOutputSchema, predecessorFields, predicates } from '../packages/core/results'
 import type { Predicate } from './types'
@@ -1190,7 +1191,8 @@ function ProjectView() {
             { value: 'custom', label: t("Custom scenario") },
             { value: 'implement-review', label: t("Implementation → evidence gate") },
             { value: 'bugfix-regression', label: 'Bugfix → regression test' },
-            { value: 'research-design', label: 'Research → design → implementation' }
+            { value: 'research-design', label: 'Research → design → implementation' },
+            ...Object.entries(MULTI_AGENT_TEMPLATE_LABELS).map(([value, label]) => ({ value, label }))
           ]}
           onChange={(value) => {
             set(template, value)
