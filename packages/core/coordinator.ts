@@ -8,6 +8,7 @@ import { classifyFailure, handoffFor, isLimitKind, liveQuotaMessage, nextAgent, 
 import { availabilityFromWindows, chooseAvailableAgent, type UsageReader, type UsageWindow } from './quota'
 import { decideQuotaStart, LIMIT_REASONS, quotaCandidates, quotaConfig, type Availability } from './quota-wait'
 import { effectiveOrder, priorityOrder, recordFailover, stepInOrder, type AgentOverride } from './agent-priority'
+import { contributorsOf, humanReviewQuestion, reviewedSteps } from './review-independence'
 import { taskSpec } from './scenario'
 import { waves } from './editor'
 import type { Attempt, PipelineRun, PipelineTask, Scenario, ScenarioStep, Workspace, ReviewResult } from './types'
@@ -278,6 +279,10 @@ export class Coordinator {
           run.status = 'paused'; changed = true; continue
         }
         if (task.unconfirmedChecks) { task.unconfirmedChecks = undefined; task.error = undefined; changed = true }
+        if (task.humanReview && !task.humanReview.verdict) {
+          if (await this.resolveHumanReview(run, step, task)) changed = true
+          continue
+        }
         if (task.repairPending) {
           if (this.schedulingAllowed(run)) { await this.handleEvidenceVerdict(run, step, task, task.attempts.at(-1)?.output ?? '', task.attempts.at(-1)?.review); changed = true; await this.captureTaskState(run, task) }
           continue
@@ -541,8 +546,15 @@ export class Coordinator {
   private async startAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false): Promise<void> {
     const previous = task.attempts.at(-1)
     // Priority and the return policy only reorder this step's own candidates.
-    const ordered = stepInOrder(step, effectiveOrder(step, run.scenario.agentPriority, run.agentOverride))
+    const order = effectiveOrder(step, run.scenario.agentPriority, run.agentOverride)
+    // An agent that worked on what this step reviews is never its reviewer, whatever the YAML or a failover says.
+    const reviewed = reviewedSteps(step)
+    const contributors = reviewed.length ? contributorsOf(run, reviewed) : new Set<string>()
+    const independent = order.filter(candidate => !contributors.has(candidate))
+    if (reviewed.length && !independent.length) { await this.requestHumanReview(run, step, task, contributors, order); return }
+    const ordered = stepInOrder(step, independent)
     let agent = task.recoveryAgent ?? (sameAgent ? step.agent : previous ? nextAgent(ordered, task.attempts) : ordered.agent)
+    if (agent && contributors.has(agent)) agent = previous ? nextAgent(ordered, task.attempts) : ordered.agent
     let selectionReason = step.routingReason
     let primaryExhausted = false
     const waitConfig = quotaConfig(run.scenario.quotaWait)
@@ -551,7 +563,7 @@ export class Coordinator {
       if (previous?.status === 'running') return
       const availability = await this.availabilityFor(run, ordered, task)
       primaryExhausted = availability[priorityOrder(step, run.scenario.agentPriority)[0]]?.state === 'exhausted'
-      const decision = decideQuotaStart({ step: ordered, attempts: task.attempts, availability, now: Date.now(), config: waitConfig, wait: task.quotaWait })
+      const decision = decideQuotaStart({ step: ordered, attempts: task.attempts, availability, now: Date.now(), config: waitConfig, wait: task.quotaWait, excluded: contributors })
       if (decision.kind === 'fail') {
         task.status = 'failed'; task.error = decision.reason; task.quotaWait = undefined; task.retryRequested = undefined
         task.activity = 'failed'; task.waitReason = undefined
@@ -764,6 +776,35 @@ export class Coordinator {
     task.retryRequested = true
     task.activity = 'waiting-quota'
     task.waitReason = decision.reason + (decision.until !== undefined ? ` · expected ${new Date(decision.until).toISOString()}` : '')
+  }
+
+  private async requestHumanReview(run: PipelineRun, step: ScenarioStep, task: PipelineTask, contributors: Set<string>, candidates: string[]): Promise<void> {
+    if (task.humanReview && !task.humanReview.verdict) return
+    const gateId = await this.deps.client.createGate(run.runId, run.coordinatorHandle, task.taskId, humanReviewQuestion(step.title, contributors, candidates))
+    task.humanReview = { gateId, contributors: [...contributors], requestedAt: now() }
+    task.gateId = gateId
+    task.status = 'blocked'; task.retryRequested = undefined; task.quotaWait = undefined
+    task.activity = 'waiting-human-review'
+    task.waitReason = `No independent reviewer: ${[...contributors].join(', ')} worked on it. A person must review.`
+    await this.syncBead(run, task); await this.captureTaskState(run, task)
+  }
+
+  /** A person's verdict replaces the agent review; it is recorded as such, never as an agent's. */
+  private async resolveHumanReview(run: PipelineRun, _step: ScenarioStep, task: PipelineTask): Promise<boolean> {
+    const review = task.humanReview!
+    const gate = (await this.deps.client.listGates(run.runId, task.taskId)).find(candidate => candidate.id === review.gateId)
+    const resolution = String(gate?.resolution ?? '').toLowerCase(), status = String(gate?.status ?? '').toLowerCase()
+    if (resolution === 'approve' || status === 'approved') {
+      if (!this.deps.client.completeTask) throw new Error('This backend cannot record a human review verdict')
+      await this.deps.client.completeTask(run.runId, run.coordinatorHandle, task.taskId, JSON.stringify({ provenance: 'human_review', review: { version: 1, verdict: 'SHIP', findings: `Approved by a person; no independent agent reviewer (${review.contributors.join(', ')} worked on it)` } }))
+      task.humanReview = { ...review, verdict: 'approve' }
+      task.status = 'done'; task.error = undefined; task.activity = 'done'; task.waitReason = undefined
+    } else if (resolution === 'reject' || status === 'rejected') {
+      task.humanReview = { ...review, verdict: 'reject' }
+      task.status = 'failed'; task.error = 'Human review rejected the change'; task.activity = 'failed'; task.waitReason = undefined
+    } else return false
+    await this.syncBead(run, task); await this.captureTaskState(run, task)
+    return true
   }
 
   /** "Return to primary": later starts follow the normal priority again. Running work is not interrupted. */

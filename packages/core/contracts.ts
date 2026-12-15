@@ -34,6 +34,8 @@ export interface ExecutionBackend {
   abandonWorker?(id: string): Promise<void>
   releaseWorker(id: string): Promise<void>
   failedStartup?(runId: string, taskId: string): Promise<{ dispatchId: string; terminalHandle?: string; stage?: string } | undefined>
+  /** Marks a Task done without a worker, for a person's review verdict. */
+  completeTask?(runId: string, owner: string, taskId: string, result: string): Promise<void>
   /** True when this agent starts only through an identity-checked launcher. */
   guardsAgent?(agent: string): boolean
   /** Re-proves a running guarded worker; any failure stops it. */

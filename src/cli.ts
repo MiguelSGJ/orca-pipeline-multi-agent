@@ -422,6 +422,10 @@ export class OrcaClient {
     await this.mutate(['orchestration', 'gate-resolve', '--id', gateId, '--resolution', resolution, '--from', coordinatorHandle])
   }
 
+  async completeTask(runId: string, owner: string, taskId: string, result: string): Promise<void> {
+    await this.mutate(['orchestration', 'task-update', '--run', runId, '--from', owner, '--id', taskId, '--status', 'completed', '--result', result], undefined, operationUuid(`human-review:${runId}:${taskId}`))
+  }
+
   async listTasks(runId: string): Promise<Record<string, unknown>[]> {
     const result = await this.call(['orchestration', 'task-list', '--run', runId, '--full'])
     return Array.isArray(result.tasks) ? result.tasks.map(record) : []

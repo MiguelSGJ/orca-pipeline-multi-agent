@@ -30,6 +30,8 @@ export type ScenarioStep = {
   routingReason?: string
   approval?: string
   outputSchema?: OutputSchema
+  /** This step's agent must not have worked on any of these steps (independent validation, consensus votes). */
+  independentOf?: string[]
   when?: Condition
   join?: 'all_success' | 'all_settled'
 }
@@ -133,6 +135,8 @@ export type PipelineTask = {
   revisionPending?: boolean
   history?: TaskRevision[]
   repairPending?: boolean
+  /** A person reviews because every configured reviewer contributed to the work. */
+  humanReview?: { gateId: string; contributors: string[]; requestedAt: string; verdict?: 'approve' | 'reject' }
   /** Persisted wait for quota; the step keeps its worktree, checkpoints and attempts. */
   quotaWait?: QuotaWaitState
   /** Last time a running guarded worker's identity was re-proven. */

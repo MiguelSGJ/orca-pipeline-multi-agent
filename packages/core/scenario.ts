@@ -122,6 +122,7 @@ function stepFrom(value: unknown, index: number, roles?: Record<string, AgentPol
     routingRole,
     routingReason: policy ? `role ${routingRole} → ${agent}` : undefined,
     approval: raw.approval === undefined ? undefined : text(raw.approval, `steps[${index}].approval`),
+    ...(raw.independentOf !== undefined ? { independentOf: strings(raw.independentOf, `steps[${index}].independentOf`) } : {}),
     ...(raw.outputSchema !== undefined ? { outputSchema: parseOutputSchema(raw.outputSchema) } : {}),
     ...(raw.when !== undefined ? { when: parseCondition(raw.when) } : {}),
     ...(raw.join !== undefined ? { join: raw.join as ScenarioStep['join'] } : {})
@@ -187,6 +188,9 @@ export function parseScenario(source: string, options: { expandEvidence?: boolea
     for (const dependency of step.needs) {
       if (!byId.has(dependency)) throw new Error(`steps.${step.id}: неизвестная зависимость ${dependency}`)
       if (dependency === step.id) throw new Error(`steps.${step.id}: шаг зависит от себя`)
+    }
+    for (const reviewed of step.independentOf ?? []) {
+      if (!byId.has(reviewed) || reviewed === step.id) throw new Error(`steps.${step.id}: independentOf ссылается на неизвестный шаг ${reviewed}`)
     }
     if (step.effort && !step.model) throw new Error(`steps.${step.id}: effort требует model`)
   }
