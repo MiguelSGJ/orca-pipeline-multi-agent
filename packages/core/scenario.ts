@@ -4,6 +4,7 @@ import { validateAcceptance } from './commands'
 import type { AgentPolicy, Scenario, ScenarioStep } from './types'
 import { parseCondition, parseOutputSchema, resultInstructions, validateConditionReferences } from './results'
 import { reviewInstructions } from './review'
+import { RETURN_POLICIES, type ReturnPolicy } from './agent-priority'
 
 const ID = /^[a-z][a-z0-9-]*$/
 const WORKSPACES = new Set(['current', 'new-child', 'new-top-level'])
@@ -219,6 +220,10 @@ export function parseScenario(source: string, options: { expandEvidence?: boolea
     maxWaitMinutes: minutes(waitRaw.maxWaitMinutes, 720, 10080, 'quotaWait.maxWaitMinutes'),
     recheckMinutes: minutes(waitRaw.recheckMinutes, 5, 120, 'quotaWait.recheckMinutes')
   } : undefined
+  const agentPriority = raw.agentPriority === undefined ? undefined : strings(raw.agentPriority, 'agentPriority')
+  if (agentPriority && new Set(agentPriority).size !== agentPriority.length) throw new Error('agentPriority: агенты не должны повторяться')
+  if (raw.returnPolicy !== undefined && !RETURN_POLICIES.includes(raw.returnPolicy as ReturnPolicy)) throw new Error(`returnPolicy: ожидается ${RETURN_POLICIES.join(', ')}`)
+  const returnPolicy = raw.returnPolicy as ReturnPolicy | undefined
   const prRaw = raw.pullRequest === undefined ? undefined : object(raw.pullRequest, 'pullRequest')
   if (prRaw?.merge && !prRaw.mergeApproval) throw new Error('pullRequest.mergeApproval обязателен при merge')
   const pullRequest = prRaw ? {
@@ -247,6 +252,8 @@ export function parseScenario(source: string, options: { expandEvidence?: boolea
     commandPolicy,
     quotaThreshold,
     ...(quotaWait ? { quotaWait } : {}),
+    ...(agentPriority ? { agentPriority } : {}),
+    ...(returnPolicy ? { returnPolicy } : {}),
     roles,
     pullRequest
   }

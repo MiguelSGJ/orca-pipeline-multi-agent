@@ -6,7 +6,8 @@ import type { AttemptArtifactStore } from './artifacts'
 import { hasCapacity } from './capacity'
 import { classifyFailure, handoffFor, isLimitKind, liveQuotaMessage, nextAgent, redactSecrets } from './failover'
 import { availabilityFromWindows, chooseAvailableAgent, type UsageReader, type UsageWindow } from './quota'
-import { decideQuotaStart, quotaCandidates, quotaConfig, type Availability, type QuotaWaitConfig } from './quota-wait'
+import { decideQuotaStart, LIMIT_REASONS, quotaCandidates, quotaConfig, type Availability } from './quota-wait'
+import { effectiveOrder, priorityOrder, recordFailover, stepInOrder, type AgentOverride } from './agent-priority'
 import { taskSpec } from './scenario'
 import { waves } from './editor'
 import type { Attempt, PipelineRun, PipelineTask, Scenario, ScenarioStep, Workspace, ReviewResult } from './types'
@@ -20,6 +21,8 @@ type Deps = {
   artifacts?: AttemptArtifactStore
   pr?: PrPort
   save: (run: PipelineRun) => Promise<void>
+  /** Persists the 'stay' return policy's override across runs. */
+  preferences?: { loadOverride(): Promise<AgentOverride | undefined>; saveOverride(value: AgentOverride | undefined): Promise<void> }
   notify: (run: PipelineRun) => void
   log: (message: string) => void
 }
@@ -167,6 +170,10 @@ export class Coordinator {
       tasks: {},
       createdAt,
       updatedAt: createdAt
+    }
+    if (scenario.returnPolicy === 'stay') {
+      const sticky = await this.deps.preferences?.loadOverride().catch(() => undefined)
+      if (sticky && !sticky.released) run.agentOverride = { ...sticky, policy: 'stay' }
     }
     this.controls.add(run.id)
     this.runs.set(run.id, run)
@@ -533,13 +540,18 @@ export class Coordinator {
 
   private async startAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false): Promise<void> {
     const previous = task.attempts.at(-1)
-    let agent = task.recoveryAgent ?? (sameAgent ? step.agent : previous ? nextAgent(step, task.attempts) : step.agent)
+    // Priority and the return policy only reorder this step's own candidates.
+    const ordered = stepInOrder(step, effectiveOrder(step, run.scenario.agentPriority, run.agentOverride))
+    let agent = task.recoveryAgent ?? (sameAgent ? step.agent : previous ? nextAgent(ordered, task.attempts) : ordered.agent)
     let selectionReason = step.routingReason
+    let primaryExhausted = false
     const waitConfig = quotaConfig(run.scenario.quotaWait)
     if (waitConfig && !sameAgent && !task.recoveryAgent) {
       // Never a second worker: a limited attempt must be settled before any start.
       if (previous?.status === 'running') return
-      const decision = decideQuotaStart({ step, attempts: task.attempts, availability: await this.availabilityFor(run, step, task), now: Date.now(), config: waitConfig, wait: task.quotaWait })
+      const availability = await this.availabilityFor(run, ordered, task)
+      primaryExhausted = availability[priorityOrder(step, run.scenario.agentPriority)[0]]?.state === 'exhausted'
+      const decision = decideQuotaStart({ step: ordered, attempts: task.attempts, availability, now: Date.now(), config: waitConfig, wait: task.quotaWait })
       if (decision.kind === 'fail') {
         task.status = 'failed'; task.error = decision.reason; task.quotaWait = undefined; task.retryRequested = undefined
         task.activity = 'failed'; task.waitReason = undefined
@@ -549,17 +561,26 @@ export class Coordinator {
       agent = decision.agent; selectionReason = decision.reason
     } else if (this.deps.usage && !sameAgent && !task.recoveryAgent) {
       const usage: Record<string, UsageWindow[]> = {}
-      for (const candidate of [step.agent, ...step.fallback]) {
+      for (const candidate of [ordered.agent, ...ordered.fallback]) {
         usage[candidate] = await this.deps.usage.read(candidate).catch(() => [])
       }
-      const selected = chooseAvailableAgent(step, task.attempts, usage, Date.now(), run.scenario.quotaThreshold ?? 95)
+      const selected = chooseAvailableAgent(ordered, task.attempts, usage, Date.now(), run.scenario.quotaThreshold ?? 95)
       agent = selected.agent
       selectionReason = selected.reason
+      primaryExhausted = !!agent && agent !== ordered.agent && !task.attempts.length
     }
     if (!agent) {
       task.status = 'failed'
       task.error = selectionReason ?? 'Запасные агенты исчерпаны'
       return
+    }
+    const primary = priorityOrder(step, run.scenario.agentPriority)[0]
+    if (agent !== primary && !sameAgent && (primaryExhausted || task.attempts.some(attempt => attempt.agent === primary && LIMIT_REASONS.has(attempt.reason ?? '')))) {
+      const override = recordFailover(run.agentOverride, run.scenario.returnPolicy ?? 'next-step', primary, agent, now())
+      if (override !== run.agentOverride) {
+        run.agentOverride = override
+        if (override?.policy === 'stay') await this.deps.preferences?.saveOverride(override).catch(error => this.deps.log(`Agent preference: ${error instanceof Error ? error.message : String(error)}`))
+      }
     }
     if (this.deps.client.canStart && !this.deps.client.canStart(run, step, agent)) {
       task.status = 'ready'
@@ -743,6 +764,17 @@ export class Coordinator {
     task.retryRequested = true
     task.activity = 'waiting-quota'
     task.waitReason = decision.reason + (decision.until !== undefined ? ` · expected ${new Date(decision.until).toISOString()}` : '')
+  }
+
+  /** "Return to primary": later starts follow the normal priority again. Running work is not interrupted. */
+  async returnToPrimary(id: string): Promise<void> {
+    await this.control(id, async () => {
+      const run = this.get(id)
+      if (!run.agentOverride || run.agentOverride.released) throw new Error('This run is already on its primary agent order')
+      run.agentOverride = { ...run.agentOverride, released: true }
+      if (run.agentOverride.policy === 'stay') await this.deps.preferences?.saveOverride(undefined)
+      run.updatedAt = now(); await this.deps.save(run); this.deps.notify(run)
+    })
   }
 
   /** Explicit user resume of a quota wait: the next check starts the first agent not proven exhausted. */

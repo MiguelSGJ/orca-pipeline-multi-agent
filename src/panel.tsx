@@ -1683,6 +1683,15 @@ function RunsView() {
       </Row>
       {run.excludedSteps?.length ? <Collapsible title={t("Excluded steps: {0}", run.excludedSteps.length)}><List>{run.excludedSteps.map(entry => <ListItem title={t("{0} · original status: {1}", entry.step.title, entry.task.status)} description={entry.reason} />)}</List></Collapsible> : null}
       {run.error ? <Callout tone="danger" title="Coordinator"><Text>{diagnosis(run.error)}</Text></Callout> : null}
+      {run.agentOverride && !run.agentOverride.released ? <Callout tone="warning" title={t("Working on the substitute agent")}>
+        <Stack gap="xs">
+          <Text>{t("{0} replaced {1} after a usage limit · return policy: {2}", run.agentOverride.to, run.agentOverride.from, run.agentOverride.policy)}</Text>
+          <Row gap="sm"><Button size="sm" variant="outline" icon="next" disabled={read(busy)} onPress={() => action(async () => {
+            const answer = await plugin.request('run.return-to-primary', { id: run.id })
+            update(data, previous => mergeRun(previous, answer.run))
+          })}>{t("Return to primary")}</Button></Row>
+        </Stack>
+      </Callout> : null}
       <Separator />
       <Box direction="row" wrap gap="md" align="start" width="100%">
       <Box width={320} minWidth={0} maxWidth="100%" grow>

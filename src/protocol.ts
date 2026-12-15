@@ -46,6 +46,7 @@ declare module 'orca' {
     'run.resolve-gate': { input: { id: string; stepId: string; resolution: 'approve' | 'reject' }; output: { run: PipelineRun } }
     'run.switch-agent': { input: { id: string; stepId: string }; output: { run: PipelineRun } }
     'run.quota-resume': { input: { id: string; stepId: string }; output: { run: PipelineRun } }
+    'run.return-to-primary': { input: { id: string }; output: { run: PipelineRun } }
   }
   interface PluginPanelEvents {
     'recovery.changed': { report: import('./types').RecoveryReport }

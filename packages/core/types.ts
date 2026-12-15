@@ -1,4 +1,5 @@
 import type { QuotaWaitState } from './quota-wait'
+import type { AgentOverride, ReturnPolicy } from './agent-priority'
 export type Placement = {
   host: string
   worktree: string
@@ -66,6 +67,10 @@ export type Scenario = {
   quotaThreshold?: number
   /** Present: a step whose agents are all at usage limits waits instead of failing. */
   quotaWait?: { maxWaitMinutes: number; recheckMinutes: number }
+  /** Preferred agent order for every step's own candidates. */
+  agentPriority?: string[]
+  /** When work goes back to the primary agent after a limit failover. Default next-step. */
+  returnPolicy?: ReturnPolicy
   roles?: Record<string, AgentPolicy>
   pullRequest?: {
     base: string
@@ -152,6 +157,8 @@ export type PipelineRun = {
   workspaceSelector?: string
   scenario: Scenario
   visibleWorkers?: boolean
+  /** Set when a usage limit moved work off the primary agent and the return policy keeps it there. */
+  agentOverride?: AgentOverride
   reviewBase?: string
   sourceWorkspaceId?: string
   status: RunStatus

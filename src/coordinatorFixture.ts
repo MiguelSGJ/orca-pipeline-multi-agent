@@ -15,7 +15,7 @@ export const fixtureWorkspace: Workspace = {
   hostId: null
 }
 
-export function coordinatorFixture(options: { startError?: string; startErrorDetails?: unknown; launchedTerminal?: string; stopError?: string; handoffError?: string; usage?: UsageReader; artifacts?: ArtifactStore; pr?: PrClient } = {}) {
+export function coordinatorFixture(options: { startError?: string; startErrorDetails?: unknown; launchedTerminal?: string; stopError?: string; handoffError?: string; usage?: UsageReader; artifacts?: ArtifactStore; pr?: PrClient; preferences?: ConstructorParameters<typeof Coordinator>[0]['preferences'] } = {}) {
   const statuses = new Map<string, string>()
   const gates = new Map<string, { id: string; status: string; resolution?: string }>()
   const dependenciesByTask = new Map<string, string[]>()
@@ -98,6 +98,7 @@ export function coordinatorFixture(options: { startError?: string; startErrorDet
     usage: options.usage,
     artifacts: options.artifacts,
     pr: options.pr,
+    preferences: options.preferences,
     save: async (run) => { saved.push(structuredClone(run)) },
     notify: () => undefined,
     log: () => undefined

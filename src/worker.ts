@@ -12,6 +12,7 @@ import { ArtifactStore } from './artifacts'
 import { BeadsClient } from './beads'
 import { OrcaClient } from './cli'
 import { parseClaudeIdentityPolicy } from '../packages/core/account-policy'
+import type { AgentOverride } from '../packages/core/agent-priority'
 import { Coordinator, assertRunVersions } from './coordinator'
 import { readModelCatalog } from './model-catalog'
 import { discoverAgents } from './agents'
@@ -28,6 +29,7 @@ import { ChunkedJsonStorage } from '../packages/core/chunked-storage'
 import type { Bead, Dashboard, PipelineRun, PlannerRun, Workspace, RecoveryReport } from './types'
 
 const RUNS_KEY = 'pipeline.runs.v1'
+const AGENT_OVERRIDE_KEY = 'pipeline.agentOverride.v1'
 let pollingTimer: ReturnType<typeof setInterval> | undefined
 
 async function storedRuns(storage: ChunkedJsonStorage): Promise<PipelineRun[]> {
@@ -86,6 +88,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     },
     pr: new GhPrClient(),
     save,
+    // The 'stay' return policy remembers its substitute agent across runs in plugin storage.
+    preferences: {
+      loadOverride: async () => (await orca.storage.get(AGENT_OVERRIDE_KEY) ?? undefined) as AgentOverride | undefined,
+      saveOverride: async value => { if (value) await orca.storage.set(AGENT_OVERRIDE_KEY, json(value)); else await orca.storage.delete(AGENT_OVERRIDE_KEY) }
+    },
     notify: (run) => orca.panels.post('run.changed', { run: json(panelRun(run)) }),
     log: (text) => orca.log(text)
   }
@@ -566,6 +573,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     await initialize(false, id)
     if (terminalBridge.get(id)) return json({ run: await terminalBridge.control(id, 'approve', { stepId, resolution }) })
     await coordinator.resolveGate(id, stepId, resolution)
+    return json({ run: coordinator.get(id) })
+  })
+  orca.panels.handle('run.return-to-primary', async ({ id }) => {
+    await initialize(false, id)
+    await coordinator.returnToPrimary(id)
     return json({ run: coordinator.get(id) })
   })
   orca.panels.handle('run.quota-resume', async ({ id, stepId }) => {
