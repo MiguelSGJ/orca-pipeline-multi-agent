@@ -357,8 +357,11 @@ export class OrcaClient {
     const workers = Array.isArray(result.workers) ? result.workers.map(record).filter(worker => worker.taskId === taskId) : []
     const worker = workers[0]
     if (!worker) return undefined
-    if (!['failed', 'abandoned', 'stopped'].includes(String(worker.workerState)) || typeof worker.dispatchId !== 'string') throw new Error('У шага уже есть незавершённый или непроверенный запуск. Откройте его окно перед повтором.')
-    return { dispatchId: worker.dispatchId, ...(typeof worker.agentTerminalHandle === 'string' ? { terminalHandle: worker.agentTerminalHandle } : {}) }
+    // worker-list reports the settled state as `state`; `workerState` stays supported for older Orca builds.
+    const workerState = String(worker.workerState ?? worker.state)
+    if (!['failed', 'abandoned', 'stopped', 'succeeded'].includes(workerState) || typeof worker.dispatchId !== 'string') throw new Error('У шага уже есть незавершённый или непроверенный запуск. Откройте его окно перед повтором.')
+    const terminalHandle = worker.agentTerminalHandle ?? worker.terminal
+    return { dispatchId: worker.dispatchId, ...(typeof terminalHandle === 'string' ? { terminalHandle } : {}) }
   }
 
   async openWorker(dispatchId: string, environment = 'local'): Promise<void> {
