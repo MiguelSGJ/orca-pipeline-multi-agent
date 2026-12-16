@@ -364,6 +364,12 @@ export class OrcaClient {
     return { dispatchId: worker.dispatchId, ...(typeof terminalHandle === 'string' ? { terminalHandle } : {}) }
   }
 
+  async clearRefusedLaunch(runId: string, taskId: string, retryOf: string | undefined, agent: string): Promise<void> {
+    const launchId = visibleLaunchId(runId, taskId, retryOf, agent)
+    const receipt = await this.mutationReceipt(launchId)
+    if (receipt?.status === 'failed') await this.journal.drop(launchId)
+  }
+
   async openWorker(dispatchId: string, environment = 'local'): Promise<void> {
     const result = await this.call(['orchestration', 'worker-show', '--dispatch', dispatchId, '--full'])
     const handle = record(result.worker).agentTerminalHandle ?? record(result.dispatch).assigneeHandle

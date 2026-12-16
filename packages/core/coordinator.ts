@@ -367,7 +367,7 @@ export class Coordinator {
             changed = true
             continue
           }
-          await this.tryStartAttempt(run, step, task, task.retrySameAgent === true)
+          await this.tryStartAttempt(run, step, task, task.retrySameAgent === true, true)
           changed = true
           continue
         }
@@ -516,10 +516,10 @@ export class Coordinator {
     await this.tick(id)
   }
 
-  private async tryStartAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false): Promise<void> {
+  private async tryStartAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false, explicitRetry = false): Promise<void> {
     if (this.deferredStarts.has(run.id)) { task.status = 'pending'; task.retryRequested = true; task.retrySameAgent = sameAgent; return }
     try {
-      await this.startAttempt(run, step, task, sameAgent)
+      await this.startAttempt(run, step, task, sameAgent, explicitRetry)
     } catch (error) {
       task.retryRequested = undefined
       task.retrySameAgent = undefined
@@ -543,7 +543,7 @@ export class Coordinator {
     }
   }
 
-  private async startAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false): Promise<void> {
+  private async startAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false, explicitRetry = false): Promise<void> {
     const previous = task.attempts.at(-1)
     // Priority and the return policy only reorder this step's own candidates.
     const order = effectiveOrder(step, run.scenario.agentPriority, run.agentOverride)
@@ -624,6 +624,10 @@ export class Coordinator {
     task.activity = 'starting'; task.waitReason = 'Waiting for executor startup receipt'
     await this.deps.save(run)
     const retryOf = task.startup?.dispatchId ?? (previous?.taskId && previous.taskId !== task.taskId ? undefined : previous?.dispatchId)
+    // A guarded launch that was refused keeps its receipt so nothing relaunches on
+    // its own. A person asking for the retry is that explicit decision, so the
+    // refusal is forgotten here and the launcher verifies the identity again.
+    if (explicitRetry) await this.deps.client.clearRefusedLaunch?.(run.runId, task.taskId, retryOf, agent)
     const dispatchId = await this.deps.client.startWorker(run, stepForAgent(step, agent), task.taskId, agent, retryOf, task.startup?.terminalHandle ?? task.pendingTerminalHandle)
     const attempt: Attempt = { dispatchId, taskId: task.taskId, agent, status: 'running', startedAt: now(), selectionReason }
     if (previous && previous.agent !== agent && handoff) {
@@ -1109,7 +1113,7 @@ export class Coordinator {
     for (const step of failed) {
       const task = run.tasks[step.id]
       task.status = 'retrying'
-      await this.tryStartAttempt(run, step, task, task.retrySameAgent === true)
+      await this.tryStartAttempt(run, step, task, task.retrySameAgent === true, true)
     }
     run.updatedAt = now()
     await this.deps.save(run)

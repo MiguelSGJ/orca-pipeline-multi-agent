@@ -118,6 +118,20 @@ test('a refused guard leaves no dispatch: Claude never became the terminal agent
   assert.equal(calls.filter(call => call[0] === 'terminal' && call[1] === 'create').length, 1)
 })
 
+test('an explicit retry forgets the refusal and launches again under the guard', async () => {
+  const { runner, calls } = fakeOrca({ agentIdentity: 'shell' })
+  const journal = new MemoryMutationJournal()
+  const client = new OrcaClient(runner, 'orca', journal, { claudeIdentity: () => POLICY })
+  await assert.rejects(client.startWorker(run, scenario().steps[0], 'task_1', 'claude'), /refused|did not start/)
+  assert.equal((await journal.list()).length, 1)
+  // Only a person's retry forgets the refusal; the launcher still proves the identity.
+  await client.clearRefusedLaunch(run.runId, 'task_1', undefined, 'claude')
+  assert.deepEqual(await journal.list(), [])
+  await assert.rejects(client.startWorker(run, scenario().steps[0], 'task_1', 'claude'), /did not start/)
+  assert.equal(calls.filter(call => call[0] === 'terminal' && call[1] === 'create').length, 2)
+  assert.equal(calls.some(call => call[1] === 'worker-start'), false)
+})
+
 test('an account change while Claude starts closes the terminal and sends no task', async () => {
   let reads = 0
   const { runner, calls } = fakeOrca({ accounts: () => ++reads === 1 ? [PERSONAL] : [{ ...PERSONAL, organizationUuid: CORPORATE.organizationUuid }] })

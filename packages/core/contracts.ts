@@ -40,6 +40,13 @@ export interface ExecutionBackend {
   guardsAgent?(agent: string): boolean
   /** Re-proves a running guarded worker; any failure stops it. */
   verifyGuardedAttempt?(runId: string, taskId: string): Promise<{ ok: boolean; reason?: string }>
+  /**
+   * Forgets a refused guarded launch so a person's explicit retry can launch again
+   * under a full re-verification. A refused launch sends no task input and starts
+   * nothing, but its request id is derived from the step, so without this the
+   * refusal would answer every later retry of the same attempt.
+   */
+  clearRefusedLaunch?(runId: string, taskId: string, retryOf: string | undefined, agent: string): Promise<void>
 }
 
 export interface BeadsPort {

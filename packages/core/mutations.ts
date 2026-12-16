@@ -14,6 +14,8 @@ export type MutationRecord = {
 export interface MutationJournal {
   put(record: MutationRecord): Promise<void>
   list(): Promise<MutationRecord[]>
+  /** Forgets one receipt, so its deterministic request id can be issued again. */
+  drop(requestId: string): Promise<void>
 }
 
 export class MemoryMutationJournal implements MutationJournal {
@@ -25,6 +27,10 @@ export class MemoryMutationJournal implements MutationJournal {
 
   async list(): Promise<MutationRecord[]> {
     return [...this.records.values()].map((record) => structuredClone(record))
+  }
+
+  async drop(requestId: string): Promise<void> {
+    this.records.delete(requestId)
   }
 }
 
@@ -52,5 +58,16 @@ export class StorageMutationJournal implements MutationJournal {
     await this.writes
     const value = await this.storage.get(this.key)
     return Array.isArray(value) ? value as MutationRecord[] : []
+  }
+
+  async drop(requestId: string): Promise<void> {
+    const operation = this.writes.then(async () => {
+      const value = await this.storage.get(this.key)
+      const records: MutationRecord[] = Array.isArray(value) ? value : []
+      const kept = records.filter((candidate) => candidate.requestId !== requestId)
+      if (kept.length !== records.length) await this.storage.set(this.key, kept)
+    })
+    this.writes = operation.catch(() => {})
+    await operation
   }
 }
