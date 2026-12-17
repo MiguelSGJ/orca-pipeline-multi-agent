@@ -23,7 +23,7 @@ flowchart TD
 | --- | --- | --- |
 | Orca components panel | `src/panel.tsx` | Persist project drafts and the run selection, render the wizard and monitor, and dispatch user actions. |
 | Isolated editor | `src/graph-editor.ts` | Edit an Orca document session, manipulate graph edges and positions, validate and send the scenario back to the panel. |
-| Localization | `src/i18n.ts`, `src/diagnostics.ts` | Translate interface copy and recognized diagnostic formats. Both surfaces read the same Orca plugin setting. YAML and agent output are user data. |
+| Localization | `src/i18n.ts`, `src/diagnostics.ts` | Translate interface copy and recognized diagnostic formats. Both surfaces read the same Orca plugin setting. YAML and agent output are user data. The coordinator stores its own messages and prompts in Portuguese; `diagnostics.ts` maps them, and older Russian or English records, to the panel language. |
 | Plugin worker and requests | `src/worker.ts`, `src/protocol.ts` | Restore history, own the planner and coordinator, receive requests, publish changes, poll active work, and route terminal-owned requests through the bridge. |
 | Shared engine | `packages/core/scenario.ts`, `editor.ts`, `coordinator.ts`, `contracts.ts` | Parse and validate YAML, calculate dependencies, apply role and capacity limits, evaluate results and approval gates, and schedule attempts through injected adapters. |
 | Host adapters | `src/cli.ts`, `planner.ts`, `model-catalog.ts`, `beads.ts`, `pr.ts`, `usage.ts` | Create and observe native resources, discover model options and account limits, and perform optional tracker or PR operations. |
@@ -41,7 +41,7 @@ The model adapter intersects observed options with the host launch capabilities.
 
 1. The panel sends the current YAML and workspace to `run.start`. The worker validates the scenario and placement before creating run resources.
 2. The coordinator binds tasks to the run and checks predecessor states, conditions, approvals, capacity and agent availability. The adapter records a mutation request ID so uncertain responses can be reconciled with the host.
-3. Polling observes the native attempt. The coordinator records output, checks and artifacts, then schedules newly eligible steps. The worker posts `run.changed` to the panel.
+3. Polling observes the native attempt. The coordinator records output, checks and artifacts, then schedules newly eligible steps. Native Tasks are created without native dependencies: only the coordinator releases a step, because Orca would release it as soon as a reviewer finishes, whatever the verdict. A review is judged only from the `pipelineReview` JSON in the worker report or, within 90 seconds, in the worker's last message. The worker posts `run.changed` to the panel.
 4. On restart, saved history can be inspected while launch reconciliation is pending. A terminal-owned run is read from its project database and remains under its original supervisor’s control.
 
 ## Persistent data

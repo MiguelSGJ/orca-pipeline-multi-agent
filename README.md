@@ -74,29 +74,42 @@ Enquanto algum campo estiver vazio, toda etapa com Claude é recusada.
 
 ## Como usar
 
-1. Abra o painel **Agent Pipeline** no Orca e escolha **New run**.
-2. Em **Template**, escolha um dos templates multiagente ou escreva o seu `.pipeline.yaml`.
+1. Abra o painel **Agent Pipeline** no Orca e escolha **Nova execução**.
+2. Em **Modelo**, escolha um dos modelos multiagente ou escreva o seu `.pipeline.yaml`.
 3. Troque os comandos de aceitação (`npm test`) pelos testes do seu projeto.
-4. Em **Launch**, revise o plano e clique em **Start run**.
+4. Em **Iniciar**, revise o plano e clique em **Iniciar execução**.
 
 Durante a execução, o painel mostra:
 
-- **Waiting for quota**, quando uma etapa espera por quota. O botão **Resume now** força a retomada com o primeiro agente que não esteja comprovadamente sem quota.
-- **Working on the substitute agent**, quando o agente substituto está no lugar do principal. O botão **Return to primary** devolve as próximas etapas ao principal.
-- **Decision required**, quando nenhum agente pode revisar de forma independente e você precisa decidir.
+- **Aguardando cota**, quando uma etapa espera por quota. O botão **Retomar agora** força a retomada com o primeiro agente que não esteja comprovadamente sem quota.
+- **Trabalhando com o agente substituto**, quando o agente substituto está no lugar do principal. O botão **Voltar ao principal** devolve as próximas etapas ao principal.
+- **É preciso decidir**, quando nenhum agente pode revisar de forma independente e você precisa decidir.
 
-### Templates
+O painel abre em português. Para trocar, use o seletor **Idioma / Language** no topo. As instruções enviadas aos agentes são sempre em português; os textos que você escreve no YAML não são traduzidos.
 
-| Template | Estratégia |
+### Como um passo é revisado
+
+1. O agente autor termina e o passo é marcado como concluído.
+2. O revisor recebe a tarefa e precisa devolver um JSON com `SHIP`, `FIX-FIRST` ou `BLOCKED`. O plugin procura esse JSON no relatório final e, se não achar, espera até 90 segundos pela última mensagem do revisor.
+3. Com `SHIP`, o próximo passo é liberado. Com `FIX-FIRST`, o plugin cria um passo de correção e pede uma nova revisão; o próximo passo só começa depois da aprovação. Com `BLOCKED`, a execução para.
+4. Se o JSON não vier, o plugin pede a revisão mais uma vez ao mesmo revisor. Se faltar de novo, a execução para e você pode clicar em **Repetir execução**. Uma aprovação escrita em texto comum nunca vale como veredito.
+
+No painel, quem roda os comandos de `acceptance` é o próprio agente, que informa o código de saída. O plugin não executa esses comandos por conta própria; no modo terminal, sim.
+
+Quem libera cada passo é o plugin, e não o Orca: as tarefas são criadas no Orca sem dependências entre si.
+
+### Modelos
+
+| Modelo | Estratégia |
 | --- | --- |
-| Sequential failover | Codex trabalha; o Claude assume no limite; espera pela quota; volta ao Codex na próxima etapa. |
-| Cross review | Codex implementa, Claude revisa e o Codex corrige (até 2 rodadas). |
-| Reverse review | Claude implementa, Codex revisa e o Claude corrige. |
-| Architect → builder | Claude projeta (arquitetura, contratos e plano), Codex implementa, revisão independente do código e checagem de aderência ao projeto. |
-| Parallel development | Contrato compartilhado, depois backend (Codex) e frontend (Claude) em worktrees separadas, e por fim integração com testes. Nunca faz merge na branch principal. |
-| Bug fix → validation | Codex reproduz e corrige; o Claude valida a causa raiz, o teste de regressão e os efeitos colaterais. |
-| Consensus | Codex e Claude escrevem propostas independentes, que são comparadas por critérios objetivos; você confirma a decisão. |
-| Custom workflow | Modelo comentado com todas as opções combinadas. |
+| Troca automática no limite | Codex trabalha; o Claude assume no limite; espera pela quota; volta ao Codex na próxima etapa. |
+| Revisão cruzada | Codex implementa, Claude revisa e o Codex corrige (até 2 rodadas). |
+| Revisão inversa | Claude implementa, Codex revisa e o Claude corrige. |
+| Arquiteto → construtor | Claude projeta (arquitetura, contratos e plano), Codex implementa, revisão independente do código e checagem de aderência ao projeto. |
+| Desenvolvimento paralelo | Contrato compartilhado, depois backend (Codex) e frontend (Claude) em worktrees separadas, e por fim integração com testes. Nunca faz merge na branch principal. |
+| Correção de erro → validação | Codex reproduz e corrige; o Claude valida a causa raiz, o teste de regressão e os efeitos colaterais. |
+| Consenso | Codex e Claude escrevem propostas independentes, que são comparadas por critérios objetivos; você confirma a decisão. |
+| Fluxo personalizado | Modelo comentado com todas as opções combinadas. |
 
 ### Opções novas do `.pipeline.yaml`
 
@@ -113,8 +126,8 @@ steps:
 | --- | --- |
 | `next-step` | Volta ao principal na próxima etapa ou tentativa, assim que ele estiver disponível (padrão). |
 | `after-workflow` | O substituto fica até o fim desta execução. |
-| `stay` | O substituto continua nas execuções seguintes até você clicar em **Return to primary**. |
-| `manual` | O substituto fica nesta execução até você clicar em **Return to primary**. |
+| `stay` | O substituto continua nas execuções seguintes até você clicar em **Voltar ao principal**. |
+| `manual` | O substituto fica nesta execução até você clicar em **Voltar ao principal**. |
 
 Nenhum agente é interrompido no meio de uma alteração: a ordem vale só para o próximo início.
 
@@ -132,8 +145,8 @@ O guia completo, com a classificação de limites e o comportamento com o Orca f
 
 | Testado (simulação) | Ainda não testado com o Orca e os agentes reais |
 | --- | --- |
-| Suíte do plugin com o runner do `orca plugin test`: 315 testes passando | Se o Orca reconhece o terminal protegido como agente Claude |
-| `test:terminal`: 145 testes (1 teste instável, que também falha no projeto original) | `orca terminal create --command` executado no shell de login com a função `claude` do Orca |
+| Suíte do plugin com o runner do `orca plugin test`: 336 testes passando | Se o Orca reconhece o terminal protegido como agente Claude |
+| `test:terminal`: 145 testes. Com a máquina ocupada, alguns estouram o prazo; rode em série com `node --import tsx --test --test-concurrency=1 packages/**/*.spec.ts` | `orca terminal create --command` executado no shell de login com a função `claude` do Orca |
 | Verificação de identidade executada em `bash` e `sh` reais, com um `claude` simulado | Registro de revisão humana via `task-update --status completed` |
 | Templates com o parser real, o ensaio de ramos e o seletor do painel | Mensagens de limite exatas das versões atuais do Codex e do Claude |
 
