@@ -37,6 +37,7 @@ import {
 import { diagnosticText, renderDiagnostic } from './diagnostics'
 import { languageOf, translate, type Language, type Message } from './i18n'
 import { countRunSteps, STATUS } from './step-status'
+import { AdjustmentForm, forgetAdjustments } from './adjustments-view'
 import { Comparison, Rehearsal, TemplateLibrary, WorktreeReview, resetRehearsal } from './workflow-views'
 import { RunResult } from './result-view'
 import { fillLegacyHistory, HistoryBrowser, HistoryOption, historyMetadata } from './history-view'
@@ -375,18 +376,22 @@ async function start(local = false): Promise<void> {
     } else {
       run = (await plugin.request('run.start', { workspaceId: id, source, separateWorkspace: supportsSeparateWorkspace(workspace) && read(separateWorkspace) }, { timeoutMs: 120_000 })).run
     }
-    set(runId, run.id)
-    set(runMode, 'existing')
-    set(stepId, '')
-    set(tab, 'scenario')
-    set(stage, 'monitor')
-    set(launchExpanded, false)
-    if (selectedProject()?.profile) update(projectHistory,rows => [
-      summarizeRun(run),
-      ...rows.filter(row => row.id !== run.id)
-    ])
-    update(data, previous => mergeRun(previous, run))
+    showStarted(run)
   })
+}
+
+function showStarted(run: PipelineRun): void {
+  set(runId, run.id)
+  set(runMode, 'existing')
+  set(stepId, '')
+  set(tab, 'scenario')
+  set(stage, 'monitor')
+  set(launchExpanded, false)
+  if (selectedProject()?.profile) update(projectHistory,rows => [
+    summarizeRun(run),
+    ...rows.filter(row => row.id !== run.id)
+  ])
+  update(data, previous => mergeRun(previous, run))
 }
 
 function needsRecovery(run: PipelineRun): boolean {
@@ -1641,6 +1646,17 @@ function RunDependencies({ run }: { run: PipelineRun }) {
   </Stack>
 }
 
+function Adjustments({ run }: { run: PipelineRun }) {
+  const dashboard = read(data)
+  return <AdjustmentForm run={run} runs={dashboard?.runHistory ?? dashboard?.runs ?? []} busy={read(busy)} t={t}
+    agents={current => agentOptions(dashboard?.agents, current)}
+    send={request => action(async () => {
+      const { run: started } = await plugin.request('run.adjust', { id: run.id, ...request }, { timeoutMs: 120_000 })
+      forgetAdjustments(run.id)
+      showStarted(started)
+    })} />
+}
+
 function RunsView() {
   const dashboard = read(data)
   if (!selectedRun()) return <EmptyState icon="activity" title={t("No runs yet")} description={t("Select Start run above to see steps, statuses and agent sessions here.")} />
@@ -1685,6 +1701,7 @@ function RunsView() {
         <Button size="sm" variant="ghost" icon="refresh" onPress={() => runCommand('tick', run.id)}>{t("Refresh")}</Button>
         {run.status === 'running' || run.status === 'paused' ? <Button size="sm" variant="ghost" tone="danger" icon="stop" onPress={() => runCommand('cancel', run.id)}>{t("Stop")}</Button> : null}
       </Row>
+      <Adjustments run={run} />
       {run.excludedSteps?.length ? <Collapsible title={t("Excluded steps: {0}", run.excludedSteps.length)}><List>{run.excludedSteps.map(entry => <ListItem title={t("{0} · original status: {1}", entry.step.title, entry.task.status)} description={entry.reason} />)}</List></Collapsible> : null}
       {run.error ? <Callout tone="danger" title="Coordinator"><Text>{diagnosis(run.error)}</Text></Callout> : null}
       {run.agentOverride && !run.agentOverride.released ? <Callout tone="warning" title={t("Working on the substitute agent")}>
@@ -1953,7 +1970,7 @@ export default function Panel() {
       <RecoveryPanel />
       <Tabs label="Agent Pipeline" value={read(tab)} onChange={(value) => set(tab, value)}>
         <Tab value="scenario" label="Pipeline"><ScenarioView /></Tab>
-        <Tab value="result" label={t("Results")}><RunResult run={resultRun} projectName={resultRun ? runProject(resultRun) : ''} language={read(language)}
+        <Tab value="result" label={t("Results")}>{resultRun?.status === 'done' && !resultRun.controller ? <Row><Button icon="edit" onPress={() => { set(stage, 'monitor'); set(tab, 'scenario') }}>{t("Request adjustments")}</Button></Row> : null}<RunResult run={resultRun} projectName={resultRun ? runProject(resultRun) : ''} language={read(language)}
           openAttempt={dispatch => resultRun && openRun(resultRun, dispatch)}
           openStep={id => { set(stepId, id); set(stage, 'monitor'); set(tab, 'scenario') }} />{resultRun ? <Stack><Comparison language={read(language)} run={resultRun} /><WorktreeReview run={resultRun} t={t} /></Stack> : null}</Tab>
         <Tab value="metrics" label={t("Metrics")}><MetricsView /></Tab>

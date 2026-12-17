@@ -30,6 +30,7 @@ declare module 'orca' {
     'run.accept': { input: { id: string; digest: string }; output: { accepted: true } }
     'run.start-local': { input: { workspaceId: string; source: string; requestId: string }; output: { run: PipelineRun } }
     'run.start': { input: { workspaceId: string; source: string; separateWorkspace?: boolean }; output: { run: PipelineRun } }
+    'run.adjust': { input: { id: string } & import('./adjustments').AdjustmentRequest; output: { run: PipelineRun } }
     'run.console': { input: { workspaceId: string; id: string; dispatchId?: string }; output: { opened: true } }
     'run.open': { input: { id: string; dispatchId?: string }; output: { opened: true } }
     'run.assign-agent': { input: { id: string; stepId: string; agent: string }; output: { run: PipelineRun } }

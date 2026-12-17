@@ -10,6 +10,7 @@ import { projectOptions } from './projects'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { ArtifactStore } from './artifacts'
 import { BeadsClient } from './beads'
+import { adjustmentOrigin, adjustmentScenario, isActive } from './adjustments'
 import { OrcaClient } from './cli'
 import { parseClaudeIdentityPolicy } from '../packages/core/account-policy'
 import type { AgentOverride } from '../packages/core/agent-priority'
@@ -26,7 +27,7 @@ import { OrcaUsageReader } from './usage'
 import { PairedProjects, paired } from './paired-projects'
 import { TerminalRunBridge } from './terminal-bridge'
 import { ChunkedJsonStorage } from '../packages/core/chunked-storage'
-import type { Bead, Dashboard, PipelineRun, PlannerRun, Workspace, RecoveryReport } from './types'
+import type { Bead, Dashboard, PipelineRun, PlannerRun, Scenario, Workspace, RecoveryReport } from './types'
 
 const RUNS_KEY = 'pipeline.runs.v1'
 const AGENT_OVERRIDE_KEY = 'pipeline.agentOverride.v1'
@@ -380,6 +381,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     return json({ run: await terminalBridge.start(workspace, source, requestId) })
   })
 
+  async function launch(workspace: Workspace, scenario: Scenario, options: Pick<PipelineRun, 'sourceWorkspaceId' | 'reviewBase' | 'followUp'>): Promise<PipelineRun> {
+    const { terminalId } = await orca.host.call('terminal.create', {
+      workspaceId: workspace.id,
+      title: `Pipeline: ${scenario.name}`
+    })
+    const run = await coordinator.start(workspace, terminalId, scenario, { visibleWorkers: true, ...options })
+    await orca.host.call('workspace.open', { workspaceId: workspace.id }).catch(error => orca.log(`Open workspace: ${message(error)}`))
+    return run
+  }
   orca.panels.handle('run.start', async ({ workspaceId, source, separateWorkspace }) => {
     await initialize()
     const scenario = parseScenario(source)
@@ -389,13 +399,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (separateWorkspace && workspaceRestrictionConflicts(scenario, sourceWorkspace.path).length) throw new Error(`As instruções só permitem trabalhar em ${sourceWorkspace.path}. Escolha “Usar a pasta exigida” ou edite as restrições antes de criar um workspace separado.`)
     const workspace = separateWorkspace ? await client.createPipelineWorkspace(sourceWorkspace, scenario.name) : sourceWorkspace
     const reviewBase = separateWorkspace ? head(workspace.path) : undefined
-    const { terminalId } = await orca.host.call('terminal.create', {
-      workspaceId: workspace.id,
-      title: `Pipeline: ${scenario.name}`
-    })
-    const run = await coordinator.start(workspace, terminalId, scenario, { visibleWorkers: true, sourceWorkspaceId: sourceWorkspace.id, reviewBase })
-    await orca.host.call('workspace.open', { workspaceId: workspace.id }).catch(error => orca.log(`Open workspace: ${message(error)}`))
-    return json({ run })
+    return json({ run: await launch(workspace, scenario, { sourceWorkspaceId: sourceWorkspace.id, reviewBase }) })
+  })
+  const adjusting = new Set<string>()
+  orca.panels.handle('run.adjust', async ({ id, ...request }) => {
+    await initialize(false, id)
+    const run = coordinator.list().find(item => item.id === id)
+    if (!run || run.status !== 'done') throw new Error('Só é possível pedir ajustes em uma execução concluída neste painel')
+    const workspace = (await workspaces(run.workspaceId)).find(item => item.id === run.workspaceId)
+    if (!workspace || paired(workspace)) throw new Error('O workspace desta execução não está mais disponível no Orca')
+    if (adjusting.has(workspace.id)) throw new Error('Os ajustes deste workspace já estão sendo iniciados')
+    adjusting.add(workspace.id)
+    try {
+      const others = await terminalBridge.discover(workspace).catch(() => [])
+      const active = [...coordinator.list(), ...others].find(item => item.workspaceId === workspace.id && isActive(item))
+      if (active) throw new Error(`Este workspace está em uso pela execução ${active.scenario.name}. Espere terminar ou pare essa execução`)
+      const origin = adjustmentOrigin(run, coordinator.list())
+      const scenario = adjustmentScenario(run, request, origin)
+      // The original base is kept, so the final diff shows the work together with its adjustments.
+      return json({ run: await launch(workspace, scenario, { sourceWorkspaceId: run.sourceWorkspaceId, reviewBase: run.reviewBase, followUp: origin }) })
+    } finally { adjusting.delete(workspace.id) }
   })
   const changes = async (id: string, digest?: string) => {
     await initialize()

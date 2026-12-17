@@ -227,7 +227,7 @@ export class Coordinator {
     }
   }
 
-  async start(workspace: Workspace, coordinatorHandle: string, scenario: Scenario, options: { visibleWorkers?: boolean; sourceWorkspaceId?: string; reviewBase?: string } = {}): Promise<PipelineRun> {
+  async start(workspace: Workspace, coordinatorHandle: string, scenario: Scenario, options: Pick<PipelineRun, 'visibleWorkers' | 'sourceWorkspaceId' | 'reviewBase' | 'followUp'> = {}): Promise<PipelineRun> {
     if (scenario.version === 2 && scenario.steps.some(step => step.placement.host !== 'local' || step.placement.worktree !== 'current')) throw new Error('Scenario v2 currently requires local/current placement for shared result artifacts')
     await this.deps.client.preflightScenario?.(scenario)
     const createdAt = now()

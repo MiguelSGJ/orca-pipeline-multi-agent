@@ -94,6 +94,17 @@ O painel abre em português. Para trocar, use o seletor **Idioma / Language** no
 3. Com `SHIP`, o próximo passo é liberado. Com `FIX-FIRST`, o plugin cria um passo de correção e pede uma nova revisão; o próximo passo só começa depois da aprovação. Com `BLOCKED`, a execução para.
 4. Se o JSON não vier, o plugin pede uma vez ao mesmo revisor que entregue só o veredito, sem refazer a revisão. Se faltar de novo, a execução para e você pode clicar em **Repetir execução**. Uma aprovação escrita em texto comum nunca vale como veredito.
 
+### Pedir ajustes depois de conferir
+
+Quando uma execução termina, o painel mostra **Pedir ajustes** em **3. Iniciar**. Na aba **Resultados** há um botão que leva até lá:
+
+1. Escreva o que precisa mudar. O texto fica salvo até os ajustes iniciarem.
+2. Escolha o agente e, se quiser, um revisor. Sem revisão gasta menos tokens.
+3. Confira os comandos em **Verificações a rodar**. O padrão são os do último passo que alterou o projeto.
+4. Clique em **Iniciar ajustes**. O plugin cria uma execução curta, `<nome>-ajustes-1`, no mesmo workspace, sem refazer os passos concluídos.
+
+Você pode pedir quantas rodadas quiser. O plugin recusa o pedido se outra execução estiver usando o mesmo workspace. Com **Fazer commit neste workspace** ligado, o agente faz o commit, mas nunca o push nem o merge. Se a execução trabalhou direto na pasta do projeto, essa opção começa desligada.
+
 No painel, quem roda os comandos de `acceptance` é o próprio agente, que informa o código de saída. O plugin não executa esses comandos por conta própria; no modo terminal, sim.
 
 Quem libera cada passo é o plugin, e não o Orca: as tarefas são criadas no Orca sem dependências entre si.

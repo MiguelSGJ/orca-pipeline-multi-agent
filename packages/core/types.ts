@@ -167,6 +167,8 @@ export type PipelineRun = {
   agentOverride?: AgentOverride
   reviewBase?: string
   sourceWorkspaceId?: string
+  /** Adjustments a person asked for after another run finished, in the same workspace. */
+  followUp?: { of: string; name: string; round: number }
   status: RunStatus
   tasks: Record<string, PipelineTask>
   excludedSteps?: { step: ScenarioStep; task: PipelineTask; reason: string; excludedAt: string }[]
