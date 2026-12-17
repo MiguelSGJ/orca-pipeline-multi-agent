@@ -73,6 +73,19 @@ test('finds the explicit verdict inside a report, never in prose', () => {
   assert.deepEqual(resultFromText({ decision: { type: 'string' } }, 'Pronto.\n```json\n{"pipelineResult":{"version":1,"data":{"decision":"pass"}}}\n```\nFim.'), { decision: 'pass' })
 })
 
+test('a verdict that only misses its last brace is read; a truncated one is not', () => {
+  // Real answers: the report went inside pipelineReview and one brace was left out.
+  const slip = (verdict: string) => `{"pipelineReview":{"version":1,"verdict":"${verdict}","findings":"exit 0, {\\"errors\\":0}","report":"Veredito: ${verdict}."}`
+  for (const verdict of ['SHIP', 'FIX-FIRST', 'BLOCKED']) {
+    assert.equal(findReview(slip(verdict) + '\n')?.verdict, verdict)
+    assert.equal(findReview('Segue:\n```json\n' + slip(verdict) + '\n```\n')?.verdict, verdict)
+  }
+  assert.equal(findReview('{"pipelineReview":{"version":1,"verdict":"SHIP","findings":"exit 0'), undefined)
+  assert.equal(findReview('{"pipelineReview":{"version":1,"verdict":"SHIP","findings":"exit {0}'), undefined)
+  assert.equal(findReview('{"pipelineReview":{"version":1,"verdict":"SHIP","findings":"exit 0"'), undefined)
+  assert.throws(() => findReview(review('SHIP') + '\n' + slip('BLOCKED')), /vereditos diferentes/)
+})
+
 test('quoting the review instructions can never approve a step', () => {
   assert.throws(() => findReview(taskSpec(source().steps[1])), /veredito/)
 })
@@ -106,6 +119,9 @@ test('asks the same reviewer once more and never approves from prose', async () 
   await h.coordinator.tick(run.id); await h.coordinator.tick(run.id)
   assert.equal(gate.attempts[0].reason, 'missing-verdict')
   assert.deepEqual(h.starts.at(-1), { taskId: 'task_contrato-evidence@2', agent: 'claude', retryOf: undefined })
+  // The same reviewer only delivers the verdict of the review it already did.
+  assert.match(h.handoffs.at(-1) ?? '', /Não refaça a revisão/)
+  assert.ok(h.handoffs.at(-1)?.includes(PROSE))
   assert.equal(run.status, 'running')
   h.settle('task_contrato-evidence@2', report('SHIP', PROSE))
   await h.coordinator.tick(run.id); graceOver(gate)
@@ -118,6 +134,7 @@ test('asks the same reviewer once more and never approves from prose', async () 
   await h.coordinator.retry(run.id)
   assert.equal(h.starts.at(-1)?.taskId, 'task_contrato-evidence@3')
   assert.equal(h.starts.at(-1)?.agent, 'claude')
+  assert.match(h.handoffs.at(-1) ?? '', /Confirme as evidências acima nos arquivos reais/)
 })
 
 test('a failed report that mentions BLOCKED in prose is not a BLOCKED verdict', async () => {

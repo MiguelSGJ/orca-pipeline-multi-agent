@@ -90,9 +90,9 @@ O painel abre em português. Para trocar, use o seletor **Idioma / Language** no
 ### Como um passo é revisado
 
 1. O agente autor termina e o passo é marcado como concluído.
-2. O revisor recebe a tarefa e precisa devolver um JSON com `SHIP`, `FIX-FIRST` ou `BLOCKED`. O plugin procura esse JSON no relatório final e, se não achar, espera até 90 segundos pela última mensagem do revisor.
+2. O revisor recebe a tarefa e precisa devolver um JSON com `SHIP`, `FIX-FIRST` ou `BLOCKED`. O plugin procura esse JSON no relatório final e, se não achar, espera até 90 segundos pela última mensagem do revisor. Um JSON em que só faltou a última chave também é lido.
 3. Com `SHIP`, o próximo passo é liberado. Com `FIX-FIRST`, o plugin cria um passo de correção e pede uma nova revisão; o próximo passo só começa depois da aprovação. Com `BLOCKED`, a execução para.
-4. Se o JSON não vier, o plugin pede a revisão mais uma vez ao mesmo revisor. Se faltar de novo, a execução para e você pode clicar em **Repetir execução**. Uma aprovação escrita em texto comum nunca vale como veredito.
+4. Se o JSON não vier, o plugin pede uma vez ao mesmo revisor que entregue só o veredito, sem refazer a revisão. Se faltar de novo, a execução para e você pode clicar em **Repetir execução**. Uma aprovação escrita em texto comum nunca vale como veredito.
 
 No painel, quem roda os comandos de `acceptance` é o próprio agente, que informa o código de saída. O plugin não executa esses comandos por conta própria; no modo terminal, sim.
 

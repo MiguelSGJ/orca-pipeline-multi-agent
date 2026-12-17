@@ -37,8 +37,8 @@ export function reviewFromText(text: string): ReviewResult {
 export const reviewInstructions = `Revisão independente: não altere arquivos do projeto. Examine o resultado do autor e os arquivos reais.
 
 Formato obrigatório do veredito. O pipeline lê somente este JSON; SHIP escrito em texto comum não é aceito:
-{"pipelineReview":{"version":1,"verdict":"SHIP|FIX-FIRST|BLOCKED","findings":"evidências concretas"},"report":"resumo da revisão"}
-Em "verdict" escreva só um destes valores: SHIP (aprovado), FIX-FIRST (pede correção em um passo separado) ou BLOCKED (rejeita o trabalho).
+{"pipelineReview":{"version":1,"verdict":"SHIP|FIX-FIRST|BLOCKED","findings":"evidências concretas e resumo da revisão"}}
+Em "verdict" escreva só um destes valores: SHIP (aprovado), FIX-FIRST (pede correção em um passo separado) ou BLOCKED (rejeita o trabalho). Não acrescente outros campos e feche as duas chaves no final.
 
 Onde entregar:
 - Se a ferramenta submit_review existir, use-a antes de terminar.

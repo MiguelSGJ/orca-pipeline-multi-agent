@@ -738,7 +738,13 @@ export class Coordinator {
       if (replacementTask) task.taskId = replacementTask
     }
     let handoff = previous ? handoffFor(step, task.attempts) : undefined
-    if (handoff && previous?.reason === 'missing-verdict') handoff += '\n\nA revisão anterior terminou sem o veredito em JSON. Confirme as evidências acima nos arquivos reais e entregue o JSON pipelineReview no formato pedido na tarefa.'
+    if (handoff && previous?.reason === 'missing-verdict') {
+      // Only the automatic request right after the review may reuse it: later the files or the agent may be others.
+      const sameReview = agent === previous.agent && task.attempts.at(-2)?.reason !== 'missing-verdict'
+      handoff += '\n\n' + (sameReview
+        ? 'A revisão acima já foi feita por você; faltou apenas o veredito em um JSON válido. Não refaça a revisão: não releia o projeto nem execute os comandos de aceite de novo. Entregue agora o JSON pipelineReview no formato pedido na tarefa, com o veredito e as evidências que já estão no relatório acima. Só volte a conferir algo se o relatório não trouxer evidência suficiente para um veredito; nunca aprove sem evidência.'
+        : 'A revisão anterior terminou sem o veredito em JSON. Confirme as evidências acima nos arquivos reais e entregue o JSON pipelineReview no formato pedido na tarefa.')
+    }
     if (handoff && step.role === 'evidence') {
       const repair = run.scenario.steps.filter(candidate => candidate.role === 'repair' && candidate.gateFor === step.gateFor && run.tasks[candidate.id]?.status === 'done').at(-1)
       const repaired = repair ? run.tasks[repair.id].attempts.at(-1) : undefined
