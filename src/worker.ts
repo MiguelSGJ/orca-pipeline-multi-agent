@@ -10,7 +10,7 @@ import { projectOptions } from './projects'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { ArtifactStore } from './artifacts'
 import { BeadsClient } from './beads'
-import { adjustmentOrigin, adjustmentScenario, isActive } from './adjustments'
+import { adjustmentOrigin, adjustmentScenario, isActive, sameWorkspace } from './adjustments'
 import { OrcaClient } from './cli'
 import { parseClaudeIdentityPolicy } from '../packages/core/account-policy'
 import type { AgentOverride } from '../packages/core/agent-priority'
@@ -406,13 +406,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     await initialize(false, id)
     const run = coordinator.list().find(item => item.id === id)
     if (!run || run.status !== 'done') throw new Error('Só é possível pedir ajustes em uma execução concluída neste painel')
-    const workspace = (await workspaces(run.workspaceId)).find(item => item.id === run.workspaceId)
-    if (!workspace || paired(workspace)) throw new Error('O workspace desta execução não está mais disponível no Orca')
+    const found = (await workspaces()).find(item => !paired(item) && sameWorkspace(run, item))
+    if (!found) throw new Error('O workspace desta execução não está mais disponível no Orca')
+    // The run keeps its own id for the folder, so the history stays grouped.
+    const workspace = { ...found, id: run.workspaceId }
     if (adjusting.has(workspace.id)) throw new Error('Os ajustes deste workspace já estão sendo iniciados')
     adjusting.add(workspace.id)
     try {
-      const others = await terminalBridge.discover(workspace).catch(() => [])
-      const active = [...coordinator.list(), ...others].find(item => item.workspaceId === workspace.id && isActive(item))
+      const others = await terminalBridge.discover(found).catch(() => [])
+      const active = [...coordinator.list(), ...others].find(item => sameWorkspace(item, found) && isActive(item))
       if (active) throw new Error(`Este workspace está em uso pela execução ${active.scenario.name}. Espere terminar ou pare essa execução`)
       const origin = adjustmentOrigin(run, coordinator.list())
       const scenario = adjustmentScenario(run, request, origin)

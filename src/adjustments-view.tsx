@@ -1,5 +1,5 @@
 import { atom, Button, Callout, Card, Checkbox, Collapsible, read, Row, Select, Stack, Text, Textarea, update } from 'orca'
-import { adjustmentBase, isActive, isolated, MAX_POINTS, type AdjustmentRequest } from './adjustments'
+import { adjustmentBase, isActive, isolated, MAX_POINTS, sameWorkspace, type AdjustmentRequest } from './adjustments'
 import type { Message } from './i18n'
 import type { PipelineRun } from './types'
 
@@ -20,7 +20,7 @@ export function AdjustmentForm({ run, runs, agents, busy, send, t }: {
   const reviewAgent = form.reviewAgent === agent ? '' : form.reviewAgent ?? ''
   const acceptance = form.acceptance ?? base.acceptance.join('\n'), commit = form.commit ?? isolated(run)
   const checks = acceptance.split('\n').map(line => line.trim()).filter(Boolean)
-  const active = runs.find(item => item.id !== run.id && item.workspaceId === run.workspaceId && isActive(item))
+  const active = runs.find(item => item.id !== run.id && sameWorkspace(item, { id: run.workspaceId, path: run.workspacePath }) && isActive(item))
   return <Card title={t('Request adjustments')}><Stack gap="sm">
     <Text muted size="sm">{t('Review the result and write what must change. The agent works in the same workspace and does not repeat the finished steps.')}</Text>
     <Textarea label={t('What must change')} rows={5} maxLength={MAX_POINTS} value={points}

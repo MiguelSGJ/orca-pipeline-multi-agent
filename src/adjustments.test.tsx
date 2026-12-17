@@ -109,7 +109,7 @@ console.log(JSON.stringify({ ok: true, result }))
   await chmod(cli, 0o755); process.env.ORCA_CLI_COMMAND = cli
   const run = { ...finished(), workspacePath: directory }
   const host = mockHost({ storage: { 'pipeline.runs.v1': [run, { ...run, id: 'stopped', status: 'failed' }] }, results: {
-    'workspace.list': { workspaces: [{ id: 'copy', kind: 'worktree', name: 'Copy', path: directory, branch: 'copy', hostId: null }], truncated: false },
+    'workspace.list': { workspaces: [{ id: 'identity:wt2:local:copy', kind: 'worktree', name: 'Copy', path: directory, branch: 'copy', hostId: null }], truncated: false },
     'terminal.create': { terminalId: 'term_new' }, 'workspace.open': { opened: true }, 'agents.list': { agents: [] }
   } })
   const worker = await mountWorker(main, { host })

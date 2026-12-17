@@ -14,6 +14,10 @@ export const isolated = (run: PipelineRun): boolean => !!run.sourceWorkspaceId &
 
 export const isActive = (run: PipelineRun): boolean => run.status === 'running' || run.status === 'paused'
 
+/** Orca names one folder by two ids (the CLI's and the host's), so the path decides. */
+export const sameWorkspace = (run: PipelineRun, workspace: { id: string; path: string }): boolean =>
+  run.workspaceId === workspace.id || run.workspacePath === workspace.path
+
 export function adjustmentOrigin(run: PipelineRun, runs: PipelineRun[]): { of: string; name: string; round: number } {
   const of = run.followUp?.of ?? run.id
   const rounds = runs.filter(item => item.followUp?.of === of).map(item => item.followUp!.round)
