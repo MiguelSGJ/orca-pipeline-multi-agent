@@ -45,7 +45,7 @@ steps:
   const review = expanded.steps.find(step => step.role === 'evidence')!
   assert.equal(review.agent, 'claude'); assert.equal(review.model, 'reviewer-model')
   assert.equal(review.effort, 'medium'); assert.deepEqual(review.needs, ['work'])
-  assert.throws(() => parseScenario(serializeScenario(scenario).replace('model: reviewer-model', '')), /effort требует model/)
+  assert.throws(() => parseScenario(serializeScenario(scenario).replace('model: reviewer-model', '')), /escolha um modelo/)
 })
 
 test('coordinator launches a reserve agent with its own model instead of the primary model', async () => {

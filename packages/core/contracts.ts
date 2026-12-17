@@ -12,6 +12,8 @@ export interface ExecutionBackend {
   canStart?(run: PipelineRun, step: ScenarioStep, agent: string): boolean
   createRun(objective: string, owner: string): Promise<string>
   bindRun(runId: string, owner: string): Promise<void>
+  /** False only when the host confirms that the coordinator terminal is gone; undefined when unknown. */
+  coordinatorAlive?(owner: string): Promise<boolean | undefined>
   createTask(runId: string, owner: string, step: ScenarioStep, spec: string, dependencies: string[]): Promise<string>
   reviseTask?(run: PipelineRun, step: ScenarioStep, revision: number, spec: string, dependencies: string[]): Promise<string>
   prepareRetry?(run: PipelineRun, step: ScenarioStep, task: PipelineTask): Promise<string | undefined>
@@ -23,6 +25,12 @@ export interface ExecutionBackend {
   startWorker(run: PipelineRun, step: ScenarioStep, taskId: string, agent: string, retryOf?: string, reuseTerminal?: string): Promise<string>
   prepareCheckpoint?(run: PipelineRun, step: ScenarioStep, taskId: string, body: string): Promise<void>
   workerOutput(id: string): Promise<string>
+  /**
+   * The agent's own last message, never prompts or tool output. Undefined when the
+   * host has no exact transcript. A host that implements this settles a Task before
+   * the agent finishes writing, so a missing verdict is awaited for a short time.
+   */
+  workerFinalMessage?(id: string): Promise<string | undefined>
   workerActivityDone(id: string): Promise<boolean>
   workerFailure?(id: string): Promise<{ settled: boolean; failure?: FailureInfo } | undefined>
   settledResult?(id: string): Promise<Record<string, unknown> | undefined>

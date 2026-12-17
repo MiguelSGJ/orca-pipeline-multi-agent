@@ -23,15 +23,17 @@
     "settings": [
       {
         "key": "interfaceLanguage",
-        "title": "Interface language / Язык интерфейса",
-        "description": "Language of Agent Pipeline panels and graph editors.",
+        "title": "Idioma da interface / Interface language",
+        "description": "Idioma dos painéis e editores do Agent Pipeline. As instruções enviadas aos agentes são sempre em português.",
         "type": "string",
-        "default": "en",
+        "default": "pt",
         "enum": [
+          "pt",
           "en",
           "ru"
         ],
         "enumLabels": [
+          "Português",
           "English",
           "Русский"
         ]

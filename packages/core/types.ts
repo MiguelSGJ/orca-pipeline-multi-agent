@@ -128,6 +128,8 @@ export type PipelineTask = {
   unconfirmedStart?: boolean
   unconfirmedChecks?: boolean
   retryRequested?: boolean
+  /** First time the settled review was seen without a verdict; the agent may still be writing it. */
+  verdictPendingSince?: string
   pendingTerminalHandle?: string
   retrySameAgent?: boolean
   recoveryAgent?: string
@@ -175,6 +177,8 @@ export type PipelineRun = {
     url: string
     headRefOid: string
     status: 'pending' | 'approved' | 'merged' | 'failed'
+    /** The merge question's own gate; an earlier approval of the last step never counts as it. */
+    mergeGateId?: string
   }
 }
 
@@ -268,12 +272,12 @@ export type PlannerRun = {
 }
 
 export const DEFAULT_SCENARIO = `name: demo-pipeline
-objective: Проверить небольшое изменение и независимо оценить результат
+objective: Fazer uma mudança pequena e avaliar o resultado de forma independente
 steps:
   - id: implement
-    title: Реализация
+    title: Implementação
     spec: |
-      Опиши точную задачу исполнителя, границы изменений и ожидаемый результат.
+      Descreva a tarefa exata, os limites da mudança e o resultado esperado.
     agent: codex
     fallback: [claude, kimi]
     placement:
@@ -282,10 +286,10 @@ steps:
     acceptance:
       - "pnpm test"
   - id: review
-    title: Независимая проверка
+    title: Revisão independente
     needs: [implement]
     spec: |
-      Проверь результат предыдущего шага, запусти проверки и доложи найденные проблемы.
+      Revise o resultado do passo anterior, rode as verificações e relate os problemas encontrados.
     agent: claude
     placement:
       host: local

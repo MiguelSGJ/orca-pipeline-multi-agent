@@ -40,13 +40,13 @@ export async function ensureSupervisor(project: string): Promise<void> {
 
 function summary(run: PipelineRun): string {
   return [
-    `${run.scenario.name} · ${run.status} · завершено ${Object.values(run.tasks).filter(task => ['done', 'skipped', 'failed', 'superseded'].includes(task.status)).length}/${run.scenario.steps.length} · пропущено ${Object.values(run.tasks).filter(task => task.status === 'skipped').length}`,
+    `${run.scenario.name} · ${run.status} · concluídos ${Object.values(run.tasks).filter(task => ['done', 'skipped', 'failed', 'superseded'].includes(task.status)).length}/${run.scenario.steps.length} · pulados ${Object.values(run.tasks).filter(task => task.status === 'skipped').length}`,
     `Run: ${run.id}`,
     ...run.scenario.steps.map(step => {
       const task = run.tasks[step.id]
       return [`${task?.status === 'done' ? '✓' : task?.status === 'running' ? '▶' : '·'} ${step.id}: ${step.title} · ${task?.agent ?? step.agent} · ${task?.status ?? 'pending'}${task?.error ? ' · ' + task.error : ''}${task?.gateId && task.status === 'blocked' ? ' · awaiting approval' : ''}`,
         ...(task?.questions?.filter(question => question.state === 'waiting').map(question => `  Question ${question.id}: ${question.question}`) ?? []),
-        ...(task?.skipReason ? ['  Пропуск: ' + task.skipReason] : []),
+        ...(task?.skipReason ? ['  Pulado: ' + task.skipReason] : []),
         ...(task?.data ? ['  Data: ' + JSON.stringify(task.data)] : []),
         ...(task?.messages?.slice(-4).map(message => `  Message ${message.id}: ${message.state}`) ?? [])].join('\n')
     }),
@@ -88,7 +88,7 @@ async function main(): Promise<void> {
     const { SavedProjects, nativeProjects } = await import('./projects')
     const { OrcaClient } = await import('../../src/cli')
     const projects = await new SavedProjects(undefined, config.backend === 'orca' ? () => nativeProjects(new OrcaClient(undefined, config.orca?.executable)) : undefined).list()
-    output(values.json ? { projects } : projects.map((project, index) => `${index + 1}. ${project.name}\n   ${project.path}`).join('\n') || 'Сохранённых проектов пока нет. В TUI: :project /путь')
+    output(values.json ? { projects } : projects.map((project, index) => `${index + 1}. ${project.name}\n   ${project.path}`).join('\n') || 'Ainda não há projetos salvos. No TUI: :project /caminho')
     return
   }
   if (command === 'doctor') {
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
       const result = await runConsoleAgent(project, config, prompt, { file: values.file, source, runId: values.run, signal: abort.signal,
         call: async message => { await ensureSupervisor(project); return request(project, message) },
         onEvent: event => { if (!values.json && event.tool) console.error(event.kind + ': ' + event.tool) } })
-      output(values.json ? result : [result.text, result.file ? 'План: ' + result.file : '', result.run ? 'Run: ' + result.run.id + ' · ' + result.run.status : ''].filter(Boolean).join('\n'))
+      output(values.json ? result : [result.text, result.file ? 'Plano: ' + result.file : '', result.run ? 'Run: ' + result.run.id + ' · ' + result.run.status : ''].filter(Boolean).join('\n'))
     } finally { process.removeListener('SIGINT', cancel) }
     return
   }

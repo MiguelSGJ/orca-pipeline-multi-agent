@@ -11,7 +11,7 @@ import type { RuntimeConfig } from './config'
 import { RunStore } from './store'
 import { taskSpec } from '../core/scenario'
 import { waves } from '../core/editor'
-import { reviewFromText } from '../core/review'
+import { MISSING_REVIEW, findReview } from '../core/review'
 import { ChecksSupervisor, type ChecksObservation } from './checks'
 
 function record(value: unknown): Record<string, unknown> {
@@ -128,7 +128,7 @@ export class OrcaBackend implements ExecutionBackend {
     await this.client.recoverPending()
     for (const step of waves(run.scenario.steps).flat()) {
       if (!run.tasks[step.id]) {
-        const id = await this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, run.scenario.version === 2), run.scenario.version === 2 ? [] : step.needs.map(id => run.tasks[id].taskId))
+        const id = await this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, run.scenario.version === 2), [])
         run.tasks[step.id] = { stepId: step.id, taskId: id, status: 'pending', agent: step.agent, attempts: [] }
       }
     }
@@ -198,7 +198,7 @@ export class OrcaBackend implements ExecutionBackend {
     // A successful native worker report remains true even if independent runtime
     // validation rejects its result. Re-review uses a new Task, never retry-of a
     // successful Dispatch or a fabricated failed worker report.
-    return this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, run.scenario.version === 2), run.scenario.version === 2 ? [] : step.needs.map(id => run.tasks[id].taskId), 'after-' + previous.dispatchId)
+    return this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, run.scenario.version === 2), [], 'after-' + previous.dispatchId)
   }
   async listTasks(runId: string): Promise<Record<string, unknown>[]> {
     const tasks = await this.client.listTasks(runId)
@@ -213,7 +213,9 @@ export class OrcaBackend implements ExecutionBackend {
         task.result = { ...result, failure: { version: 1, phase: 'executor', kind: 'unknown', message: typeof result.body === 'string' ? result.body.slice(-4000) : 'Native worker did not succeed' } }
         if (run && local?.step.role === 'evidence' && result.provenance === 'worker_report' && typeof result.body === 'string') {
           try {
-            const review = reviewFromText(result.body)
+            const dispatchId = run.tasks[local.step.id]?.attempts.at(-1)?.dispatchId
+            const review = findReview(result.body) ?? findReview(dispatchId ? await this.workerFinalMessage(dispatchId).catch(() => undefined) ?? '' : '')
+            if (!review) throw new Error(MISSING_REVIEW)
             const observation = await this.acceptance(task, local, run, result)
             if (!observation.result) { this.pendingChecks(task, result, observation); continue }
             const { checks } = observation
@@ -300,6 +302,7 @@ export class OrcaBackend implements ExecutionBackend {
     const error = dispatch ? this.store.get<string>('orca-validation:' + dispatch.taskId) : undefined
     return error ? output + '\n\nRuntime validation: ' + error : output
   }
+  workerFinalMessage(id: string): Promise<string | undefined> { return this.client.workerFinalMessage(id) }
   async workerFailure(id: string) {
     const record = this.checks.records().find(record => record.dispatchId === id)
     if (!record) return undefined

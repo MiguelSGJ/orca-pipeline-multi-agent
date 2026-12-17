@@ -92,7 +92,7 @@ export class LocalBackend implements ExecutionBackend {
       let task = run.tasks[step.id]
       if (task?.revisionPending) continue
       if (!task) {
-        const id = await this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, run.scenario.version === 2), run.scenario.version === 2 ? [] : step.needs.map(id => run.tasks[id].taskId))
+        const id = await this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, run.scenario.version === 2), [])
         task = run.tasks[step.id] = { stepId: step.id, taskId: id, status: 'pending', agent: step.agent, attempts: [] }
       }
       const native = this.store.get<TaskRecord>('task:' + task.taskId)

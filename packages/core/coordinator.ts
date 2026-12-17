@@ -13,7 +13,7 @@ import { taskSpec } from './scenario'
 import { waves } from './editor'
 import type { Attempt, PipelineRun, PipelineTask, Scenario, ScenarioStep, Workspace, ReviewResult } from './types'
 import { readiness, resultFromText, validateResult } from './results'
-import { failureInfo, reviewFromText, validateReview } from './review'
+import { failureInfo, findReview, MISSING_REVIEW, validateReview } from './review'
 
 type Deps = {
   client: ExecutionBackend
@@ -22,6 +22,8 @@ type Deps = {
   artifacts?: AttemptArtifactStore
   pr?: PrPort
   save: (run: PipelineRun) => Promise<void>
+  /** Opens a replacement coordinator terminal for a run whose own one was closed. */
+  coordinatorTerminal?: (run: PipelineRun) => Promise<string>
   /** Persists the 'stay' return policy's override across runs. */
   preferences?: { loadOverride(): Promise<AgentOverride | undefined>; saveOverride(value: AgentOverride | undefined): Promise<void> }
   notify: (run: PipelineRun) => void
@@ -30,6 +32,9 @@ type Deps = {
 
 const ACTIVE = new Set(['running', 'retrying'])
 const GUARD_RECHECK_MS = 30_000
+const COORDINATOR_RECHECK_MS = 60_000
+// A Task settles when the agent reports, which can be well before its last message.
+const REPORT_GRACE_MS = 90_000
 const DONE = new Set(['completed', 'succeeded', 'success', 'done'])
 const FAILED = new Set(['failed', 'stopped', 'cancelled', 'canceled'])
 
@@ -75,11 +80,28 @@ function failureMessage(attempt: Attempt, subject?: unknown): string {
   return 'Worker ended without a failure report.'
 }
 
-function reviewResult(result: Record<string, unknown>, output: string): ReviewResult | undefined {
-  if (result.review !== undefined) return validateReview(result.review)
-  const text = typeof result.body === 'string' ? result.body : output
-  if (/^\s*(?:\{|```)/.test(text) && text.includes('"pipelineReview"')) return reviewFromText(text)
-  return undefined
+function hasActiveAttempt(task: PipelineTask): boolean {
+  return task.attempts.at(-1)?.status === 'running'
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Native Tasks created with the versioned protocol must answer with the JSON verdict. */
+function asksForReview(native: Record<string, unknown> | undefined): boolean {
+  return String(native?.spec ?? '').includes('"pipelineReview"')
+}
+
+function nativeDependencies(native: Record<string, unknown> | undefined): string[] {
+  let deps = native?.deps ?? native?.dependencies
+  if (typeof deps === 'string') { try { deps = JSON.parse(deps) } catch { return [] } }
+  return Array.isArray(deps) ? deps.filter((id): id is string => typeof id === 'string') : []
+}
+
+function taskText(run: Pick<PipelineRun, 'runId' | 'workspacePath' | 'scenario'>, step: ScenarioStep): string {
+  const here = step.placement.host === 'local' && step.placement.worktree === 'current'
+  return taskSpec(step, undefined, run.runId, run.scenario.version === 2 || here, here ? run.workspacePath : undefined)
 }
 
 function agentRouting(step: ScenarioStep) {
@@ -100,6 +122,7 @@ export class Coordinator {
   private readonly controls = new Set<string>()
   private readonly ticks = new Map<string, Promise<void>>()
   private readonly deferredStarts = new Map<string, Set<symbol>>()
+  private readonly coordinatorChecks = new Map<string, number>()
 
   deferStarts(id: string): () => void {
     const token = Symbol('pending control')
@@ -113,7 +136,7 @@ export class Coordinator {
   }
 
   private async control(id: string, operation: () => Promise<void>): Promise<void> {
-    if (this.controls.has(id)) throw new Error('Дождитесь завершения текущей операции pipeline')
+    if (this.controls.has(id)) throw new Error('Aguarde o fim da operação atual do pipeline')
     this.controls.add(id)
     try {
       await this.ticks.get(id)
@@ -125,13 +148,65 @@ export class Coordinator {
 
   constructor(private readonly deps: Deps) {}
 
+  /** Binds the Run to its coordinator terminal, replacing a terminal the host confirms is gone. */
+  private async bind(run: PipelineRun): Promise<void> {
+    this.coordinatorChecks.set(run.id, Date.now())
+    const alive = await this.deps.client.coordinatorAlive?.(run.coordinatorHandle).catch(() => undefined)
+    if (alive === false && this.deps.coordinatorTerminal) {
+      run.coordinatorHandle = await this.deps.coordinatorTerminal(run)
+      run.updatedAt = now()
+      await this.deps.save(run)
+      this.deps.log(`Terminal do coordenador fechado; ${run.id} continua em ${run.coordinatorHandle}`)
+    }
+    await this.deps.client.bindRun(run.runId, run.coordinatorHandle)
+  }
+
+  private async keepCoordinator(run: PipelineRun): Promise<void> {
+    if (run.status !== 'running' || !this.deps.coordinatorTerminal || !this.deps.client.coordinatorAlive) return
+    const checked = this.coordinatorChecks.get(run.id)
+    if (checked === undefined) { this.coordinatorChecks.set(run.id, Date.now()); return }
+    if (Date.now() - checked < COORDINATOR_RECHECK_MS) return
+    this.coordinatorChecks.set(run.id, Date.now())
+    if (await this.deps.client.coordinatorAlive(run.coordinatorHandle).catch(() => undefined) === false) await this.bind(run)
+  }
+
+  /** The reviewer's explicit verdict: its report first, then its own last message. */
+  private async explicitReview(task: PipelineTask, result: Record<string, unknown>): Promise<ReviewResult | undefined> {
+    if (result.review !== undefined) return validateReview(result.review)
+    let invalid: unknown
+    if (typeof result.body === 'string') {
+      try { const review = findReview(result.body); if (review) return review } catch (error) { invalid = error }
+    }
+    const text = await this.finalMessage(task)
+    const review = text ? findReview(text) : undefined
+    if (!review && invalid) throw invalid
+    return review
+  }
+
+  private async finalMessage(task: PipelineTask): Promise<string | undefined> {
+    const dispatchId = task.attempts.at(-1)?.dispatchId
+    if (!dispatchId) return undefined
+    const { client } = this.deps
+    return (client.workerFinalMessage ? client.workerFinalMessage(dispatchId) : client.workerOutput(dispatchId)).catch(() => undefined)
+  }
+
+  /** True while the agent may still be writing the JSON after it already reported. */
+  private awaitsReport(task: PipelineTask): boolean {
+    if (!this.deps.client.workerFinalMessage || !hasActiveAttempt(task)) return false
+    task.verdictPendingSince ??= now()
+    if (Date.now() - Date.parse(task.verdictPendingSince) >= REPORT_GRACE_MS) return false
+    task.activity = 'waiting-report'
+    task.waitReason = 'O agente terminou sem o JSON pedido no relatório; aguardando a mensagem final dele'
+    return true
+  }
+
   list(): PipelineRun[] {
     return [...this.runs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
   get(id: string): PipelineRun {
     const run = this.runs.get(id)
-    if (!run) throw new Error(`Запуск ${id} не найден`)
+    if (!run) throw new Error(`Execução ${id} não encontrada`)
     return run
   }
 
@@ -146,7 +221,7 @@ export class Coordinator {
         }
       }
       this.runs.set(run.id, run)
-      if (options.autoResume !== false && run.status === 'running') void this.deps.client.bindRun(run.runId, run.coordinatorHandle)
+      if (options.autoResume !== false && run.status === 'running') void this.bind(run)
         .then(() => this.tick(run.id))
         .catch((error: unknown) => this.recordError(run, error))
     }
@@ -183,9 +258,10 @@ export class Coordinator {
       const remaining = new Map(scenario.steps.map((step) => [step.id, step]))
       while (remaining.size) {
         const step = [...remaining.values()].find((candidate) => candidate.needs.every((id) => run.tasks[id]?.taskId))
-        if (!step) throw new Error('Не удалось упорядочить шаги сценария')
-        const dependencies = scenario.version === 2 ? [] : step.needs.map((id) => run.tasks[id].taskId)
-        const taskId = await this.deps.client.createTask(runId, coordinatorHandle, step, taskSpec(step, undefined, runId, scenario.version === 2 || step.placement.host === 'local' && step.placement.worktree === 'current', step.placement.host === 'local' && step.placement.worktree === 'current' ? workspace.path : undefined), dependencies)
+        if (!step) throw new Error('Não foi possível ordenar os passos do cenário')
+        // The pipeline owns readiness: a native dependency is met as soon as a worker
+        // reports, even when its review rejected the work or a new Task replaced it.
+        const taskId = await this.deps.client.createTask(runId, coordinatorHandle, step, taskText(run, step), [])
         const task: PipelineTask = { stepId: step.id, taskId, status: 'pending', agent: step.agent, attempts: [] }
         run.tasks[step.id] = task
         run.updatedAt = now()
@@ -257,13 +333,16 @@ export class Coordinator {
   private async tickOnce(id: string): Promise<void> {
     if (this.ticking.has(id)) return
     const run = this.get(id)
-    if (run.status === 'failed') {
+    // A failed run starts nothing, but workers that were already running still settle.
+    const settling = run.status === 'failed'
+    if (settling) {
       await this.observeActiveWorkers(id)
-      return
+      if (!Object.values(run.tasks).some(hasActiveAttempt)) return
     }
     if (run.status === 'done' || run.status === 'cancelled') return
     this.ticking.add(id)
     try {
+      await this.keepCoordinator(run)
       const rawTasks = await this.deps.client.listTasks(run.runId)
       const rawById = new Map(rawTasks.map((task) => [String(task.id), task]))
       let changed = false
@@ -271,6 +350,7 @@ export class Coordinator {
         const task = run.tasks[step.id]
         if (!task) continue
         if (task.unconfirmedStart || task.revisionPending) continue
+        if (settling && (!hasActiveAttempt(task) || !DONE.has(statusOf(rawById.get(task.taskId)?.status)) && !FAILED.has(statusOf(rawById.get(task.taskId)?.status)))) continue
         const rawResult = workerResult(rawById.get(task.taskId)?.result)
         if (rawResult.runtimeChecksState === 'unknown') {
           task.unconfirmedChecks = true; task.activity = 'acceptance-interrupted'
@@ -290,27 +370,40 @@ export class Coordinator {
         if (run.scenario.version === 2 && ['done', 'failed', 'skipped', 'superseded'].includes(task.status)) continue
         const rawStatus = task.retryRequested ? run.scenario.version === 2 ? 'pending' : 'ready' : statusOf(rawById.get(task.taskId)?.status)
         if (DONE.has(rawStatus)) {
+          // The native Task stays completed after its result was judged. Judging a
+          // FIX-FIRST again would spend another repair round on the same review.
+          if ((task.status === 'superseded' || task.status === 'failed') && task.attempts.length && !hasActiveAttempt(task)) continue
+          if (task.status !== 'done' && task.attempts.at(-1)?.status === 'done') { task.status = 'done'; changed = true; continue }
           if (task.status !== 'done') {
             const result = workerResult(rawById.get(task.taskId)?.result)
             if (step.role === 'evidence') {
+              const versioned = asksForReview(rawById.get(task.taskId))
+              let review: ReviewResult | undefined, problem: unknown
+              try { review = await this.explicitReview(task, result) } catch (error) { problem = error }
+              if (!review && versioned && this.awaitsReport(task)) { changed = true; continue }
               try {
-                const review = reviewResult(result, await this.deps.client.workerOutput(task.attempts.at(-1)!.dispatchId))
-                if (!review && String(rawById.get(task.taskId)?.spec ?? '').includes('"pipelineReview"')) throw new Error('Reviewer did not return a versioned verdict')
+                if (problem) throw problem
+                if (!review && versioned) throw new Error(MISSING_REVIEW)
                 if (review) result.review = review
                 if (review && review.verdict !== 'SHIP') {
                   result.failure = { version: 1, phase: 'review', kind: 'unknown', message: 'Evidence verdict: ' + review.verdict }
-                  await this.handleFailed(run, step, task, result); changed = true; await this.captureTaskState(run, task); continue
+                  await this.handleFailed(run, step, task, result, versioned); changed = true; await this.captureTaskState(run, task); continue
                 }
               } catch (error) {
-                result.failure = { version: 1, phase: 'validation', kind: 'unknown', message: error instanceof Error ? error.message : String(error) }
-                await this.handleFailed(run, step, task, result); changed = true; await this.captureTaskState(run, task); continue
+                result.failure = { version: 1, phase: 'validation', kind: 'unknown', message: messageOf(error) }
+                await this.handleFailed(run, step, task, result, versioned); changed = true; await this.captureTaskState(run, task); continue
               }
             }
             if (step.outputSchema) {
               try {
                 if (result.data !== undefined && result.dataVersion !== 1) throw new Error('Unsupported structured result version')
-                task.data = result.data !== undefined ? validateResult(step.outputSchema, result.data)
-                  : resultFromText(step.outputSchema, typeof result.body === 'string' ? result.body : await this.deps.client.workerOutput(task.attempts.at(-1)!.dispatchId))
+                if (result.data !== undefined) task.data = validateResult(step.outputSchema, result.data)
+                else {
+                  const schema = step.outputSchema
+                  const text = typeof result.body === 'string' && result.body.includes('"pipelineResult"') ? result.body : await this.finalMessage(task) ?? (typeof result.body === 'string' ? result.body : '')
+                  if (!text.includes('"pipelineResult"') && this.awaitsReport(task)) { changed = true; continue }
+                  task.data = resultFromText(schema, text)
+                }
                 if (task.attempts.at(-1)) task.attempts.at(-1)!.data = task.data
               } catch (error) {
                 result.failure = { version: 1, phase: 'validation', kind: 'unknown', message: error instanceof Error ? error.message : String(error) }
@@ -331,7 +424,11 @@ export class Coordinator {
         }
         if (FAILED.has(rawStatus)) {
           if ((task.status !== 'failed' && task.status !== 'superseded') || ACTIVE.has(task.status)) {
-            await this.handleFailed(run, step, task, workerResult(rawById.get(task.taskId)?.result))
+            const native = rawById.get(task.taskId), result = workerResult(native?.result)
+            const versioned = step.role === 'evidence' && asksForReview(native)
+            if (versioned && result.provenance === 'worker_report' && result.failure === undefined
+              && !await this.explicitReview(task, result).catch(() => undefined) && this.awaitsReport(task)) { changed = true; continue }
+            await this.handleFailed(run, step, task, result, versioned)
             await this.captureTaskState(run, task)
             changed = true
           }
@@ -343,12 +440,21 @@ export class Coordinator {
             await this.finishAttempt(run, task, 'failed')
             task.attempts.at(-1)!.reason = `worker-${observed.workerState}`
             task.status = 'failed'
-            task.error = 'Назначение завершено без результата; выберите исполнителя для повтора.'
+            task.error = 'O agente terminou sem resultado; escolha um agente para tentar de novo.'
             changed = true
             continue
           }
         }
-        let ready = rawStatus === 'ready'
+        // Never trust native readiness alone: it only means that the previous worker reported.
+        let ready = rawStatus === 'ready' && this.inputsDone(run, step)
+        if (run.scenario.version !== 2 && rawStatus === 'pending' && step.needs.length && !ACTIVE.has(task.status) && !['done', 'failed', 'superseded'].includes(task.status)
+          && this.schedulingAllowed(run) && this.deps.client.reviseTask && this.inputsDone(run, step)
+          && nativeDependencies(rawById.get(task.taskId)).some(id => !DONE.has(statusOf(rawById.get(id)?.status)))) {
+          // Runs created before the pipeline owned readiness wait for a Task that a
+          // repair or a new review replaced. A fresh Task has no native dependency.
+          await this.replaceTask(run, step, task)
+          ready = true; changed = true
+        }
         if (run.scenario.version === 2 && !ACTIVE.has(task.status) && !['done', 'failed', 'superseded'].includes(task.status)) {
           const decision = readiness(step, run.tasks)
           ready = decision.state === 'ready' && ['ready', 'pending', 'blocked'].includes(rawStatus)
@@ -362,7 +468,8 @@ export class Coordinator {
           // A step waiting for quota is re-evaluated only when its next check is due.
           if (task.quotaWait && !task.quotaWait.manual && Date.now() < task.quotaWait.nextCheckAt) continue
           task.status = 'ready'
-          if (step.approval && !await this.approvalGranted(run, step, task)) {
+          // The author's start approval is not asked again for its review or its repairs.
+          if (step.approval && step.role === undefined && !await this.approvalGranted(run, step, task)) {
             await this.captureTaskState(run, task)
             changed = true
             continue
@@ -400,6 +507,10 @@ export class Coordinator {
           changed = true
         }
       }
+      if (settling) {
+        if (changed) { run.updatedAt = now(); await this.deps.save(run); this.deps.notify(run) }
+        return
+      }
       if (run.scenario.version === 2) {
         const tasks = Object.values(run.tasks)
         if (tasks.length && !tasks.some(task => task.repairPending) && tasks.every(task => ['done', 'superseded', 'failed', 'skipped'].includes(task.status))) {
@@ -414,7 +525,7 @@ export class Coordinator {
       } else if (Object.values(run.tasks).some((task) => task.status === 'failed')) {
         run.status = 'failed'
         for (const task of Object.values(run.tasks)) {
-          if (task.status !== 'done' && task.status !== 'failed' && task.status !== 'superseded') task.status = 'blocked'
+          if (task.status !== 'done' && task.status !== 'failed' && task.status !== 'superseded' && !hasActiveAttempt(task)) task.status = 'blocked'
         }
         changed = true
       }
@@ -425,10 +536,25 @@ export class Coordinator {
         this.deps.notify(run)
       }
     } catch (error) {
-      await this.recordError(run, error)
+      // The reason of a failed run stays visible; a transient read error must not replace it.
+      if (settling) this.deps.log(`Run ${run.id}: ${messageOf(error)}`)
+      else await this.recordError(run, error)
     } finally {
       this.ticking.delete(id)
     }
+  }
+
+  private inputsDone(run: PipelineRun, step: ScenarioStep): boolean {
+    return step.needs.every(id => run.tasks[id]?.status === 'done')
+  }
+
+  /** Replaces a Task that never ran with a fresh one that has no native dependencies. */
+  private async replaceTask(run: PipelineRun, step: ScenarioStep, task: PipelineTask): Promise<void> {
+    const revision = (task.revision ?? 0) + 1
+    const taskId = await this.deps.client.reviseTask!(run, step, revision, taskText(run, step), [])
+    ;(task.history ??= []).push({ revision: task.revision ?? 0, taskId: task.taskId, status: task.status, agent: task.agent, attempts: [] })
+    task.taskId = taskId; task.revision = revision; task.status = 'pending'
+    await this.deps.save(run)
   }
 
   private async handlePr(run: PipelineRun): Promise<void> {
@@ -444,7 +570,7 @@ export class Coordinator {
     if (!this.deps.pr) {
       run.pr = { url: '', headRefOid: '', status: 'failed' }
       run.status = 'failed'
-      run.error = 'PR client недоступен'
+      run.error = 'O cliente de pull request não está disponível'
       return
     }
     if (!run.pr) {
@@ -466,7 +592,11 @@ export class Coordinator {
     if (config.merge && config.mergeApproval) {
       const lastStep = run.scenario.steps.at(-1)!
       const lastTask = run.tasks[lastStep.id]
-      if (!await this.approvalGranted(run, { ...lastStep, approval: config.mergeApproval }, lastTask)) {
+      // A start approval or a human review of the last step never answers the merge question.
+      if (!run.pr.mergeGateId || lastTask.gateId !== run.pr.mergeGateId) lastTask.gateId = undefined
+      const granted = await this.approvalGranted(run, { ...lastStep, approval: config.mergeApproval }, lastTask)
+      run.pr.mergeGateId = lastTask.gateId
+      if (!granted) {
         run.status = 'running'
         return
       }
@@ -496,7 +626,7 @@ export class Coordinator {
     if (resolution === 'approve' || status === 'approved') return true
     if (resolution === 'reject' || status === 'rejected') {
       task.status = 'failed'
-      task.error = 'Пользователь отклонил запуск шага'
+      task.error = 'O início do passo foi rejeitado por você'
       await this.syncBead(run, task)
       return false
     }
@@ -511,16 +641,21 @@ export class Coordinator {
   private async resolveGateUnlocked(id: string, stepId: string, resolution: 'approve' | 'reject'): Promise<void> {
     const run = this.get(id)
     const task = run.tasks[stepId]
-    if (!task?.gateId) throw new Error(`Для шага ${stepId} нет approval gate`)
+    if (!task?.gateId) throw new Error(`O passo ${stepId} não tem aprovação pendente`)
     await this.deps.client.resolveGate(task.gateId, run.coordinatorHandle, resolution)
     await this.tick(id)
   }
 
-  private async tryStartAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false, explicitRetry = false): Promise<void> {
+  private async tryStartAttempt(run: PipelineRun, step: ScenarioStep, task: PipelineTask, sameAgent = false, explicitRetry = false, rebound = false): Promise<void> {
     if (this.deferredStarts.has(run.id)) { task.status = 'pending'; task.retryRequested = true; task.retrySameAgent = sameAgent; return }
     try {
       await this.startAttempt(run, step, task, sameAgent, explicitRetry)
     } catch (error) {
+      if (workerResult(error).coordinatorUnbound === true && !rebound) {
+        // Orca refused before starting anything because the Run lost its coordinator.
+        const restored = await this.bind(run).then(() => true, (cause: unknown) => { this.deps.log(`Coordinator bind ${run.id}: ${messageOf(cause)}`); return false })
+        if (restored) return this.tryStartAttempt(run, step, task, sameAgent, explicitRetry, true)
+      }
       task.retryRequested = undefined
       task.retrySameAgent = undefined
       task.status = 'failed'
@@ -583,7 +718,7 @@ export class Coordinator {
     }
     if (!agent) {
       task.status = 'failed'
-      task.error = selectionReason ?? 'Запасные агенты исчерпаны'
+      task.error = selectionReason ?? 'Não há mais agentes reserva'
       return
     }
     const primary = priorityOrder(step, run.scenario.agentPriority)[0]
@@ -603,6 +738,7 @@ export class Coordinator {
       if (replacementTask) task.taskId = replacementTask
     }
     let handoff = previous ? handoffFor(step, task.attempts) : undefined
+    if (handoff && previous?.reason === 'missing-verdict') handoff += '\n\nA revisão anterior terminou sem o veredito em JSON. Confirme as evidências acima nos arquivos reais e entregue o JSON pipelineReview no formato pedido na tarefa.'
     if (handoff && step.role === 'evidence') {
       const repair = run.scenario.steps.filter(candidate => candidate.role === 'repair' && candidate.gateFor === step.gateFor && run.tasks[candidate.id]?.status === 'done').at(-1)
       const repaired = repair ? run.tasks[repair.id].attempts.at(-1) : undefined
@@ -640,6 +776,7 @@ export class Coordinator {
     task.attempts.push(attempt)
     task.data = undefined; task.skipReason = undefined
     task.unconfirmedStart = undefined
+    task.verdictPendingSince = undefined
     task.retryRequested = undefined
     task.retrySameAgent = undefined
     task.questions = []; task.messages = []; task.interaction = undefined
@@ -726,7 +863,7 @@ export class Coordinator {
     await this.captureAttempt(run, task, last)
     if (!replacement) {
       task.status = 'failed'
-      task.error = `Лимит исчерпан, подходящих запасных агентов нет · ${failureMessage(last)}`
+      task.error = `Limite de uso atingido e nenhum agente reserva disponível · ${failureMessage(last)}`
       await this.syncBead(run, task)
       await this.captureTaskState(run, task)
       return true
@@ -832,11 +969,11 @@ export class Coordinator {
     })
   }
 
-  private async handleFailed(run: PipelineRun, step: ScenarioStep, task: PipelineTask, result: Record<string, unknown> = {}): Promise<void> {
+  private async handleFailed(run: PipelineRun, step: ScenarioStep, task: PipelineTask, result: Record<string, unknown> = {}, versioned = false): Promise<void> {
     const last = task.attempts.at(-1)
     if (!last) {
       task.status = 'failed'
-      task.error = 'Orca Task завершилась с ошибкой до запуска worker'
+      task.error = 'A tarefa do Orca falhou antes de o agente iniciar'
       return
     }
     const output = typeof result.body === 'string' ? result.body : await this.deps.client.workerOutput(last.dispatchId).catch(() => '')
@@ -849,8 +986,11 @@ export class Coordinator {
     }
     let failure = failureInfo(result.failure), review: ReviewResult | undefined
     if (step.role === 'evidence') {
-      try { review = reviewResult(result, output); if (review) result.review = review }
-      catch (error) { failure = { version: 1, phase: 'validation', kind: 'unknown', message: error instanceof Error ? error.message : String(error) }; result.failure = failure }
+      try {
+        review = await this.explicitReview(task, result)
+        if (review) result.review = review
+        else if (versioned && !failure && result.provenance === 'worker_report') throw new Error(MISSING_REVIEW)
+      } catch (error) { failure = { version: 1, phase: 'validation', kind: 'unknown', message: messageOf(error) }; result.failure = failure }
     }
     if (review && review.verdict !== 'SHIP' && (!failure || failure.phase === 'executor')) {
       failure = { version: 1, phase: 'review', kind: 'unknown', message: 'Evidence verdict: ' + review.verdict }; result.failure = failure
@@ -862,13 +1002,25 @@ export class Coordinator {
     task.activity = 'failed'; task.waitReason = undefined
     if (step.role === 'evidence' && failure?.phase !== 'cancellation') {
       if (failure?.phase === 'acceptance' && (!review || review.verdict === 'SHIP')) review = { version: 1, verdict: 'FIX-FIRST', findings: 'Runtime acceptance rejected the result: ' + failure.message }
-      if ((review && review.verdict !== 'SHIP') || (!review && !failure && /FIX-FIRST|BLOCKED/i.test(output))) {
+      if ((review && review.verdict !== 'SHIP') || (!versioned && !review && !failure && /FIX-FIRST|BLOCKED/i.test(output))) {
         await this.handleEvidenceVerdict(run, step, task, output, review); await this.captureAttempt(run, task, last); return
       }
     }
     const isWorkerReport = result.provenance === 'worker_report'
     const kind = failure ? failure.phase === 'executor' ? failure.kind : failure.phase === 'cancellation' ? 'cancelled' : failure.phase : isWorkerReport ? 'unknown' : classifyFailure(output)
     last.reason = kind === 'unknown' && isWorkerReport ? 'worker-reported-failure' : kind
+    if (step.role === 'evidence' && failure?.phase === 'validation' && !review) {
+      // Ask the same reviewer once more. The prose is never turned into a verdict.
+      const asked = task.attempts.at(-2)?.reason === 'missing-verdict'
+      last.reason = 'missing-verdict'
+      await this.captureAttempt(run, task, last)
+      if (!asked) {
+        task.status = 'pending'; task.retryRequested = true; task.retrySameAgent = true; task.recoveryAgent = last.agent
+        task.error = undefined; task.waitReason = `${failure.message}. Pedindo a revisão de novo ao mesmo agente`
+      } else { task.status = 'failed'; task.error = `${failure.message}, duas vezes seguidas. Leia o relatório da tentativa e use Repetir para pedir outra revisão` }
+      await this.syncBead(run, task)
+      return
+    }
     await this.captureAttempt(run, task, last)
     if (quotaConfig(run.scenario.quotaWait) && isLimitKind(kind)) {
       await this.continueAfterLimit(run, step, task)
@@ -887,7 +1039,7 @@ export class Coordinator {
       await this.syncBead(run, task); return
     }
     task.status = 'failed'
-    task.error = isLimitKind(kind) ? 'Лимит исчерпан, подходящих запасных агентов нет' : failureMessage(last, result.subject)
+    task.error = isLimitKind(kind) ? 'Limite de uso atingido e nenhum agente reserva disponível' : failureMessage(last, result.subject)
     await this.syncBead(run, task)
   }
 
@@ -902,29 +1054,30 @@ export class Coordinator {
     const round = (step.repairRound ?? 0) + 1
     if (verdict === 'FIX-FIRST' && original && round <= step.maxRepairs) {
       if (!this.schedulingAllowed(run)) {
-        task.status = 'superseded'; task.repairPending = true; task.error = 'FIX-FIRST: исправление ожидает продолжения планирования'
+        task.status = 'superseded'; task.repairPending = true; task.error = 'FIX-FIRST: a correção espera a execução ser retomada'
         await this.syncBead(run, task); await this.deps.save(run); return
       }
       const repairId = `${original.id}-repair-${round}`
       const repair: ScenarioStep = {
         ...original,
         id: repairId,
-        title: `Исправление ${round}: ${original.title}`,
-        spec: `${original.spec}\n\nИсправь замечания Evidence Gate:\n${review ? review.findings + '\n' : ''}${output}`,
+        title: `Correção ${round}: ${original.title}`,
+        spec: `${original.spec}\n\nCorrija os problemas apontados na revisão independente:\n${review ? review.findings + '\n' : ''}${output}`,
         needs: [run.scenario.steps.find(candidate => candidate.role === 'repair' && candidate.gateFor === original.id && candidate.repairRound === round - 1)?.id ?? original.id],
         when: undefined, join: undefined,
         reviewAgent: undefined,
+        approval: undefined,
         role: 'repair',
         gateFor: original.id,
         repairRound: round
       }
-      const repairTaskId = await this.deps.client.createTask(run.runId, run.coordinatorHandle, repair, taskSpec(repair, undefined, run.runId, true, run.workspacePath), run.scenario.version === 2 ? [] : repair.needs.map(id => run.tasks[id].taskId))
+      const repairTaskId = await this.deps.client.createTask(run.runId, run.coordinatorHandle, repair, taskText(run, repair), [])
       step.repairRound = round
       task.repairPending = undefined
       run.scenario.steps.push(repair)
       run.tasks[repair.id] = { stepId: repair.id, taskId: repairTaskId, status: 'pending', agent: repair.agent, attempts: [] }
       task.status = 'superseded'
-      task.error = 'FIX-FIRST: создано исправление'
+      task.error = 'FIX-FIRST: um passo de correção foi criado'
       await this.createBeads(run)
       await this.syncBead(run, task)
       run.updatedAt = now()
@@ -932,7 +1085,7 @@ export class Coordinator {
       return
     }
     task.status = 'failed'
-    task.error = verdict === 'FIX-FIRST' ? 'Evidence Gate: лимит исправлений исчерпан' : 'Evidence Gate: BLOCKED'
+    task.error = verdict === 'FIX-FIRST' ? 'Revisão independente: limite de correções atingido' : 'Evidence Gate: BLOCKED'
     await this.syncBead(run, task)
   }
 
@@ -952,6 +1105,7 @@ export class Coordinator {
     if (!last) return
     last.status = status
     last.finishedAt = now()
+    task.verdictPendingSince = undefined
     last.output = typeof result.body === 'string' ? result.body : await this.deps.client.workerOutput(last.dispatchId).catch(() => '')
     task.activity = status === 'done' ? 'done' : 'failed'
     if (this.deps.client.workerObservation) {
@@ -993,26 +1147,22 @@ export class Coordinator {
   async refreshPendingContext(id: string, stepId: string): Promise<void> {
     await this.control(id, async () => {
       const run = this.get(id), task = run.tasks[stepId], step = run.scenario.steps.find(step => step.id === stepId)
-      if (!step || !task || task.attempts.length || task.startup || task.unconfirmedStart || !['pending', 'blocked', 'ready'].includes(task.status)) throw new Error('Обновление контекста доступно только ещё не запускавшемуся шагу')
-      if (!this.deps.client.reviseTask || step.placement.host !== 'local' || step.placement.worktree !== 'current') throw new Error('Этот backend не поддерживает обновление локального контекста')
-      const revision = (task.revision ?? 0) + 1
-      const taskId = await this.deps.client.reviseTask(run, step, revision, taskSpec(step, undefined, run.runId, true, run.workspacePath), run.scenario.version === 2 ? [] : step.needs.map(id => run.tasks[id].taskId))
-      ;(task.history ??= []).push({ revision: task.revision ?? 0, taskId: task.taskId, status: task.status, agent: task.agent, attempts: [] })
-      task.taskId = taskId; task.revision = revision; task.status = 'pending'
-      await this.deps.save(run); this.deps.notify(run)
+      if (!step || !task || task.attempts.length || task.startup || task.unconfirmedStart || !['pending', 'blocked', 'ready'].includes(task.status)) throw new Error('Só um passo que ainda não iniciou pode atualizar o contexto')
+      if (!this.deps.client.reviseTask || step.placement.host !== 'local' || step.placement.worktree !== 'current') throw new Error('Este modo de execução não atualiza o contexto local')
+      await this.replaceTask(run, step, task); this.deps.notify(run)
     })
   }
 
   async excludeInvalidSteps(id: string, stepIds: string[], reason: string): Promise<void> {
     await this.control(id, async () => {
       const run = this.get(id), selected = new Set(stepIds)
-      if (!reason.trim() || !selected.size) throw new Error('Укажите шаги и причину исключения')
-      if (run.status !== 'failed' && run.status !== 'paused') throw new Error('Сначала остановите планирование pipeline')
+      if (!reason.trim() || !selected.size) throw new Error('Informe os passos e o motivo da exclusão')
+      if (run.status !== 'failed' && run.status !== 'paused') throw new Error('Pare primeiro a execução do pipeline')
       for (const stepId of selected) {
         const task = run.tasks[stepId]
-        if (!task || !['failed', 'pending', 'blocked', 'ready'].includes(task.status) || task.attempts.at(-1)?.status === 'running' || task.startup || task.unconfirmedStart) throw new Error(`Шаг ${stepId} завершён успешно или имеет незавершённое исполнение; исключение запрещено`)
+        if (!task || !['failed', 'pending', 'blocked', 'ready'].includes(task.status) || task.attempts.at(-1)?.status === 'running' || task.startup || task.unconfirmedStart) throw new Error(`O passo ${stepId} já teve sucesso ou ainda está rodando e não pode ser excluído`)
       }
-      if (run.scenario.steps.some(step => !selected.has(step.id) && step.needs.some(parent => selected.has(parent)))) throw new Error('Оставшийся шаг зависит от исключаемого; сначала исправьте состав исключения')
+      if (run.scenario.steps.some(step => !selected.has(step.id) && step.needs.some(parent => selected.has(parent)))) throw new Error('Um passo restante depende de um excluído; corrija a seleção primeiro')
       for (const step of run.scenario.steps.filter(step => selected.has(step.id))) {
         (run.excludedSteps ??= []).push({ step: structuredClone(step), task: structuredClone(run.tasks[step.id]), reason: reason.trim(), excludedAt: now() })
         delete run.tasks[step.id]
@@ -1040,14 +1190,20 @@ export class Coordinator {
 
   private async resumeUnlocked(id: string): Promise<void> {
     const run = this.get(id)
-    if (run.status === 'done' || run.status === 'cancelled') throw new Error('Завершённый или отменённый запуск нельзя продолжить; создайте новый запуск')
+    if (run.status === 'done' || run.status === 'cancelled') throw new Error('Uma execução concluída ou cancelada não pode ser retomada; crie uma nova execução')
     await this.completeRevisions(run)
     if (Object.values(run.tasks).some(task => task.unconfirmedStart || task.unconfirmedChecks)) {
       if (!this.deps.client.reconcile) throw new Error('This backend must reconcile the unconfirmed start before resuming')
+      const unconfirmed = Object.values(run.tasks).filter(task => task.unconfirmedStart)
       await this.deps.client.reconcile(run)
+      for (const task of unconfirmed) {
+        // Confirmed as never started: the person's resume starts the same agent again.
+        if (task.unconfirmedStart || task.status !== 'failed' || task.startup) continue
+        task.status = 'pending'; task.retryRequested = true; task.retrySameAgent = true; task.recoveryAgent = task.agent; task.error = undefined
+      }
       if (Object.values(run.tasks).some(task => task.unconfirmedStart || task.unconfirmedChecks)) throw new Error('Start or acceptance outcome remains unknown; no replacement was started')
     }
-    await this.deps.client.bindRun(run.runId, run.coordinatorHandle)
+    await this.bind(run)
     run.status = 'running'
     run.updatedAt = now()
     await this.deps.save(run)
@@ -1062,7 +1218,7 @@ export class Coordinator {
   private async retryUnlocked(id: string): Promise<void> {
     const run = this.get(id)
     if (Object.values(run.tasks).some(task => task.unconfirmedStart || task.unconfirmedChecks)) throw new Error('Reconcile the unconfirmed start/acceptance before retrying')
-    if (run.status !== 'failed') throw new Error('Повторять можно только failed pipeline')
+    if (run.status !== 'failed') throw new Error('Só é possível repetir um pipeline que falhou')
     let failed = run.scenario.steps.filter((step) => run.tasks[step.id]?.status === 'failed')
     const descendants = (ids: string[]) => {
       const found = new Set<string>(), pending = new Set(ids)
@@ -1075,7 +1231,7 @@ export class Coordinator {
     if (run.scenario.version === 2) failed = failed.filter(step => !failed.some(other => other.id !== step.id && descendants([other.id]).has(step.id)))
     const affected = run.scenario.version === 2 ? descendants(failed.map(step => step.id)) : new Set<string>()
     if (affected.size && !this.deps.client.reviseTask) throw new Error('Backend cannot recompute dependent results. Start a new run from this scenario; stale results were not reused.')
-    if (Object.values(run.tasks).some(task => task.attempts.at(-1)?.status === 'running')) throw new Error('Observe or stop the active workers before retrying')
+    if ([...failed.map(step => step.id), ...affected].some(id => hasActiveAttempt(run.tasks[id]))) throw new Error('Observe or stop the active workers before retrying')
     for (const step of failed) {
       const task = run.tasks[step.id]
       if (!task.attempts.length && !task.startup && this.deps.client.failedStartup) task.startup = await this.deps.client.failedStartup(run.runId, task.taskId)
@@ -1083,8 +1239,13 @@ export class Coordinator {
       // post-repair launch was rejected before task input acceptance.
       if (step.role === 'evidence' && task.startup && task.attempts.at(-1)?.review?.verdict === 'FIX-FIRST'
         && step.needs.some(id => { const repair = run.scenario.steps.find(candidate => candidate.id === id); return repair?.role === 'repair' && repair.gateFor === step.gateFor && repair.repairRound === step.repairRound && run.tasks[id]?.status === 'done' })) task.retrySameAgent = true
+      const last = task.attempts.at(-1)
+      if (!task.retrySameAgent && last?.failure?.phase === 'validation' && (task.attempts.length >= step.maxAttempts || !nextAgent(step, task.attempts))) {
+        // Only the format of the answer failed, so the same agent may answer again.
+        task.retrySameAgent = true; task.recoveryAgent ??= last.agent
+      }
       if (!task.retrySameAgent && (task.attempts.length >= step.maxAttempts || !nextAgent(step, task.attempts))) {
-        throw new Error(`Для шага ${step.title} не осталось fallback-агентов`)
+        throw new Error(`O passo ${step.title} não tem mais agentes reserva`)
       }
     }
     if (run.scenario.version === 2) {
@@ -1100,18 +1261,21 @@ export class Coordinator {
       for (const step of failed) { const task = run.tasks[step.id]; task.status = 'pending'; task.error = undefined; task.retryRequested = true }
       run.updatedAt = now(); await this.deps.save(run)
       await this.completeRevisions(run)
-      await this.deps.client.bindRun(run.runId, run.coordinatorHandle)
+      await this.bind(run)
       run.status = 'running'; run.updatedAt = now(); await this.deps.save(run); this.deps.notify(run)
       return // Scheduler rechecks conditions, joins, capacity and approvals before each retry.
     }
-    await this.deps.client.bindRun(run.runId, run.coordinatorHandle)
+    await this.bind(run)
     run.status = 'running'
     run.error = undefined
     for (const task of Object.values(run.tasks)) {
       if (task.status === 'blocked') task.status = 'pending'
     }
+    const busy = Object.values(run.tasks).some(hasActiveAttempt)
     for (const step of failed) {
       const task = run.tasks[step.id]
+      // With other workers active the scheduler applies the concurrency limits.
+      if (busy) { task.status = 'pending'; task.error = undefined; task.retryRequested = true; continue }
       task.status = 'retrying'
       await this.tryStartAttempt(run, step, task, task.retrySameAgent === true, true)
     }
@@ -1126,7 +1290,7 @@ export class Coordinator {
       const task = run.tasks[step.id]
       if (!task?.revisionPending) continue
       if (!this.deps.client.reviseTask) throw new Error('Backend cannot recover the pending dependent result revision')
-      task.taskId = await this.deps.client.reviseTask(run, step, task.revision!, taskSpec(step, undefined, run.runId, true, run.workspacePath) + `\n\nInput revision: ${task.revision}. Previous results are historical; inspect current predecessor state.`, [])
+      task.taskId = await this.deps.client.reviseTask(run, step, task.revision!, taskText(run, step) + `\n\nInput revision: ${task.revision}. Previous results are historical; inspect current predecessor state.`, [])
       if (this.deps.client.prepareCheckpoint) await this.deps.client.prepareCheckpoint(run, step, task.taskId, `Input revision ${task.revision}. Earlier attempts and their continuation checkpoints are historical. Use the current predecessor reports and state; do not reuse an earlier verdict.`)
       task.revisionPending = undefined
       await this.captureTaskState(run, task)
@@ -1137,7 +1301,7 @@ export class Coordinator {
   async queueRecoveryAgent(id: string, stepId: string, agent: string): Promise<void> {
     return this.control(id, async () => {
       const run = this.get(id), step = run.scenario.steps.find(item => item.id === stepId), task = run.tasks[stepId]
-      if (!step || !task || run.status !== 'failed' || task.status !== 'failed' || task.unconfirmedStart || task.attempts.at(-1)?.status === 'running' || !step.fallback.includes(agent)) throw new Error('Резервный агент не разрешён или предыдущий исполнитель не сверён.')
+      if (!step || !task || run.status !== 'failed' || task.status !== 'failed' || task.unconfirmedStart || task.attempts.at(-1)?.status === 'running' || !step.fallback.includes(agent)) throw new Error('O agente reserva não é permitido ou o agente anterior ainda não foi conferido.')
       task.recoveryAgent = agent
       await this.deps.save(run)
     })
@@ -1180,12 +1344,12 @@ export class Coordinator {
   }
 
   private async assignAgentUnlocked(id: string, stepId: string, agent: string): Promise<void> {
-    if (!/^[\w.-]+$/.test(agent)) throw new Error('Некорректный агент')
+    if (!/^[\w.-]+$/.test(agent)) throw new Error('Agente inválido')
     const run = this.get(id)
     const step = run.scenario.steps.find(step => step.id === stepId)
     const task = run.tasks[stepId]
-    if (!step || !task || run.status !== 'failed' || task.status !== 'failed') throw new Error('Сменить исполнителя можно у failed шага остановленного pipeline')
-    if (task.attempts.at(-1)?.status === 'running') throw new Error('Сначала остановите работающего исполнителя')
+    if (!step || !task || run.status !== 'failed' || task.status !== 'failed') throw new Error('Só um passo com falha, em um pipeline parado, pode trocar de agente')
+    if (task.attempts.at(-1)?.status === 'running') throw new Error('Pare primeiro o agente em execução')
     const startup = await this.deps.client.failedStartup?.(run.runId, task.taskId)
     step.agent = agent
     task.pendingTerminalHandle = undefined
@@ -1193,7 +1357,8 @@ export class Coordinator {
     task.agent = agent
     task.recoveryAgent = undefined
     task.retrySameAgent = true
-    if (startup) task.startup = { dispatchId: startup.dispatchId, stage: startup.stage }
+    // An attempt that ran is continued through its own history, not as a failed startup.
+    if (startup && !task.attempts.some(attempt => attempt.dispatchId === startup.dispatchId)) task.startup = { dispatchId: startup.dispatchId, stage: startup.stage }
     else task.startup = undefined
     run.updatedAt = now()
     await this.deps.save(run)
@@ -1209,14 +1374,22 @@ export class Coordinator {
     run.status = 'paused'
     run.updatedAt = now()
     await this.deps.save(run)
-    if (Object.values(run.tasks).some(task => task.unconfirmedStart)) throw new Error('Reconcile the unconfirmed start before cancellation; no worker exit was assumed')
+    if (Object.values(run.tasks).some(task => task.unconfirmedStart)) {
+      await this.deps.client.reconcile?.(run).catch((error: unknown) => this.deps.log(`Cancel ${run.id}: ${messageOf(error)}`))
+      if (Object.values(run.tasks).some(task => task.unconfirmedStart)) throw new Error('Reconcile the unconfirmed start before cancellation; no worker exit was assumed')
+      run.status = 'paused'
+    }
     for (const task of Object.values(run.tasks)) {
       const attempt = task.attempts.at(-1)
       if (!attempt && task.startup) await this.deps.client.stopWorker(task.startup.dispatchId)
       if (attempt?.status === 'running') {
         const partial = await this.deps.client.workerOutput(attempt.dispatchId).catch(() => attempt.output ?? '')
         if (partial) { attempt.output = partial; await this.captureAttempt(run, task, attempt); await this.deps.save(run) }
-        await this.deps.client.stopWorker(attempt.dispatchId)
+        await this.deps.client.stopWorker(attempt.dispatchId).catch(async (error: unknown) => {
+          // A worker that already reported has nothing left to stop.
+          const native = (await this.deps.client.listTasks(run.runId)).find(item => item.id === task.taskId)
+          if (!DONE.has(statusOf(native?.status)) && !FAILED.has(statusOf(native?.status))) throw error
+        })
         attempt.reason = 'cancelled'
         const result = await this.deps.client.settledResult?.(attempt.dispatchId).catch(() => undefined) ?? {}
         if (typeof result.body !== 'string' && typeof result.text !== 'string' && partial) result.body = partial
@@ -1243,12 +1416,12 @@ export class Coordinator {
     const run = this.get(id)
     const step = run.scenario.steps.find((candidate) => candidate.id === stepId)
     const task = run.tasks[stepId]
-    if (!step || !task) throw new Error(`Шаг ${stepId} не найден`)
+    if (!step || !task) throw new Error(`Passo ${stepId} não encontrado`)
     const last = task.attempts.at(-1)
-    if (!last || last.status !== 'running') throw new Error('Переключать можно только активный Dispatch')
-    if (task.attempts.length >= step.maxAttempts) throw new Error('Лимит попыток исчерпан')
+    if (!last || last.status !== 'running') throw new Error('Só é possível trocar o agente de uma tarefa ativa')
+    if (task.attempts.length >= step.maxAttempts) throw new Error('Limite de tentativas atingido')
     const replacement = nextAgent(step, task.attempts)
-    if (!replacement) throw new Error('Запасные агенты исчерпаны')
+    if (!replacement) throw new Error('Não há mais agentes reserva')
     last.output = await this.deps.client.workerOutput(last.dispatchId).catch(() => '')
     await this.deps.client.stopWorker(last.dispatchId)
     last.status = 'failed'

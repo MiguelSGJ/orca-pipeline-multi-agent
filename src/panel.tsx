@@ -45,13 +45,13 @@ import { agentOptions } from './agents'
 import { parseScenario, serializeScenario, workspaceRestrictionConflicts } from './scenario'
 import { waves, validateGraph, patchStep, insertStep, deleteStep } from './editor'
 import { defaultScenario, scenarioTemplate } from './templates'
-import { MULTI_AGENT_TEMPLATE_LABELS } from './workflow-templates'
+import { MULTI_AGENT_TEMPLATE_LABELS, PORTUGUESE_MULTI_AGENT_TEMPLATE_LABELS } from './workflow-templates'
 import { summarizeRun, type RunSummary, type Dashboard, type Workspace, type PipelineRun, type PlannerRun, type Scenario, type StepStatus, type RecoveryReport } from './types'
 import { appendCondition, conditionLabel, conditionValue, filterCondition, parseCondition, parseOutputSchema, predecessorFields, predicates } from '../packages/core/results'
 import type { Predicate } from './types'
 import type { ProjectCatalog, ProjectPreview, SddInput, SddMode, SddTask } from '../packages/core/project-creation'
 
-const language = atom<Language>('en')
+const language = atom<Language>('pt')
 const t = (key: Message, ...values: unknown[]) => translate(read(language), key, ...values)
 
 const diagnosis = (raw?: string | null) => diagnosticText(read(language), raw)
@@ -274,12 +274,12 @@ function PlannerSummary() {
       <KeyValue items={[
         { label: t("Planner objective"), value: current.objective ?? read(objective) },
         { label: t("Planner agent"), value: current.agent },
-        { label: 'Run ID', value: current.runId }
+        { label: t("Run ID"), value: current.runId }
       ]} />
-      {current.error ? <Callout title="Planner error" tone="danger"><Text>{diagnosis(current.error)}</Text></Callout> : null}
+      {current.error ? <Callout title={t("Planner error")} tone="danger"><Text>{diagnosis(current.error)}</Text></Callout> : null}
       {summary ? <KeyValue items={[
-        { label: 'Scenario name', value: summary.name },
-        { label: 'Scenario objective', value: summary.objective },
+        { label: t("Scenario name"), value: summary.name },
+        { label: t("Scenario objective"), value: summary.objective },
         { label: t("Steps"), value: summary.steps.length },
         { label: t("Waves"), value: waves(summary.steps).length }
       ]} /> : null}
@@ -396,6 +396,8 @@ function needsRecovery(run: PipelineRun): boolean {
 
 function recoveryExplanation(run?: PipelineRun): string {
   const disabled = run && Object.values(run.tasks).map(task => /Agent ([\w.-]+) is disabled/i.exec(task.error ?? '')?.[1]).find(Boolean)
+  const menu = run && Object.values(run.tasks).find(task => task.unconfirmedStart && /abriu com um menu na tela/.test(task.error ?? ''))
+  if (menu) return diagnosis(menu.error)
   return disabled
     ? t("Agent {0} is disabled. Recovery will check whether it received the task and select an available fallback. Completed results are saved.", disabled)
     : t("The last agent launch is unconfirmed. Recovery will check existing sessions before retrying. Completed results are saved.")
@@ -1190,9 +1192,9 @@ function ProjectView() {
           options={[
             { value: 'custom', label: t("Custom scenario") },
             { value: 'implement-review', label: t("Implementation → evidence gate") },
-            { value: 'bugfix-regression', label: 'Bugfix → regression test' },
-            { value: 'research-design', label: 'Research → design → implementation' },
-            ...Object.entries(MULTI_AGENT_TEMPLATE_LABELS).map(([value, label]) => ({ value, label }))
+            { value: 'bugfix-regression', label: read(language) === 'pt' ? 'Correção de erro → teste de regressão' : 'Bugfix → regression test' },
+            { value: 'research-design', label: read(language) === 'pt' ? 'Pesquisa → desenho → implementação' : 'Research → design → implementation' },
+            ...Object.entries(read(language) === 'pt' ? PORTUGUESE_MULTI_AGENT_TEMPLATE_LABELS : MULTI_AGENT_TEMPLATE_LABELS).map(([value, label]) => ({ value, label }))
           ]}
           onChange={(value) => {
             set(template, value)
@@ -1276,8 +1278,8 @@ function ProjectView() {
       <PlannerSummary /></Stack> : null}
       <Collapsible title={t("Name and objective · {0}", read(validated)?.name ?? t("Scenario"))}>
         <Stack gap="sm">
-          <Input label="Scenario name" value={read(scenarioName)} onChange={value => set(scenarioName, value)} />
-          <Textarea label="Scenario objective" rows={2} value={read(scenarioObjective)} onChange={value => set(scenarioObjective, value)} />
+          <Input label={t("Scenario name")} value={read(scenarioName)} onChange={value => set(scenarioName, value)} />
+          <Textarea label={t("Scenario objective")} rows={2} value={read(scenarioObjective)} onChange={value => set(scenarioObjective, value)} />
           <Button disabled={!!read(draftError)} onPress={() => mutateGraph(graph => ({ ...graph, name: read(scenarioName), objective: read(scenarioObjective) }))}>{t("Apply name and objective")}</Button>
         </Stack>
       </Collapsible>
@@ -1837,7 +1839,7 @@ function BeadsView() {
         />
       </Row>
       {epics.length ? (
-        <List label="Epic progress">
+        <List label={t("Epic progress")}>
           {epics.map((item) => {
             const children = all.filter((bead) => bead.parentId === item.id)
             const closed = children.filter((bead) => bead.status === 'closed').length
@@ -1935,8 +1937,8 @@ export default function Panel() {
     <Stack gap="md">
       <Row justify="between" align="center" wrap>
         <Heading>Agent Pipeline</Heading>
-        <Select label="English / Русский" value={read(language)}
-          options={[{ value: 'en', label: 'English' }, { value: 'ru', label: 'Русский' }]}
+        <Select label="Idioma / Language" value={read(language)}
+          options={[{ value: 'pt', label: 'Português' }, { value: 'en', label: 'English' }, { value: 'ru', label: 'Русский' }]}
           onChange={value => action(async () => {
             const next = languageOf(value)
             await settings.set('interfaceLanguage', next)

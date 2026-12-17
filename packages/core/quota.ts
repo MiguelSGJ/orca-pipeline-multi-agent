@@ -35,7 +35,7 @@ export function chooseAvailableAgent(
   const agent = available[0]
   return {
     agent,
-    reason: agent ? `${agent}: выбран по актуальной квоте (порог ${threshold}%)` : 'Нет агента с подтверждённой доступной квотой'
+    reason: agent ? `${agent}: escolhido pela cota atual (limite ${threshold}%)` : 'Nenhum agente tem cota disponível confirmada'
   }
 }
 

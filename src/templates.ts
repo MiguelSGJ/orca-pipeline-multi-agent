@@ -1,8 +1,56 @@
-import { MULTI_AGENT_TEMPLATES } from './workflow-templates'
+import { MULTI_AGENT_TEMPLATES, PORTUGUESE_MULTI_AGENT_TEMPLATES } from './workflow-templates'
 import { DEFAULT_SCENARIO } from './types'
 import type { Language } from './i18n'
 
 export const SCENARIO_TEMPLATES: Record<string, string> = {
+  'implement-review': `name: implement-review
+objective: Implementar a mudança e revisar o resultado de forma independente
+steps:
+  - id: implement
+    title: Implementação
+    spec: Fazer a mudança pedida e rodar as verificações
+    agent: codex
+    fallback: [opencode, kimi]
+    reviewAgent: claude
+    acceptance: [pnpm test]
+`,
+  'bugfix-regression': `name: bugfix-regression
+objective: Corrigir um erro e cobrir com um teste de regressão
+steps:
+  - id: reproduce
+    title: Reproduzir o erro
+    spec: Adicionar um teste de regressão mínimo que falhe por causa do erro
+    agent: codex
+    acceptance: [pnpm test]
+  - id: fix
+    title: Correção
+    needs: [reproduce]
+    spec: Corrigir a causa do erro sem enfraquecer o teste
+    agent: codex
+    fallback: [opencode, kimi]
+    reviewAgent: claude
+    acceptance: [pnpm test]
+`,
+  'research-design': `name: research-design
+objective: Pesquisar o problema, combinar um desenho e implementar
+steps:
+  - id: research
+    title: Pesquisa
+    spec: Examinar o código e comparar as alternativas e seus custos
+    agent: kimi
+    acceptance: [git status]
+  - id: implement
+    title: Implementar o desenho
+    needs: [research]
+    spec: Implementar a alternativa escolhida e conferir o resultado
+    agent: codex
+    fallback: [opencode, kimi]
+    reviewAgent: claude
+    acceptance: [pnpm test]
+`
+}
+
+const russianTemplates: Record<string, string> = {
   'implement-review': `name: implement-review
 objective: Реализовать изменение и независимо проверить результат
 steps:
@@ -125,6 +173,33 @@ steps:
       - "pnpm test"
 `
 
-export const defaultScenario = (language: Language) => language === 'ru' ? DEFAULT_SCENARIO : englishDefault
-// Multi-agent templates are English-only; the Russian picker falls back to them.
-export const scenarioTemplate = (id: string, language: Language) => (language === 'ru' ? SCENARIO_TEMPLATES : englishTemplates)[id] ?? MULTI_AGENT_TEMPLATES[id]
+const russianDefault = `name: demo-pipeline
+objective: Проверить небольшое изменение и независимо оценить результат
+steps:
+  - id: implement
+    title: Реализация
+    spec: |
+      Опиши точную задачу исполнителя, границы изменений и ожидаемый результат.
+    agent: codex
+    fallback: [claude, kimi]
+    placement:
+      host: local
+      worktree: current
+    acceptance:
+      - "pnpm test"
+  - id: review
+    title: Независимая проверка
+    needs: [implement]
+    spec: |
+      Проверь результат предыдущего шага, запусти проверки и доложи найденные проблемы.
+    agent: claude
+    placement:
+      host: local
+      worktree: current
+    acceptance:
+      - "pnpm test"
+`
+
+export const defaultScenario = (language: Language) => ({ pt: DEFAULT_SCENARIO, en: englishDefault, ru: russianDefault })[language]
+// The Russian picker falls back to the English multi-agent templates.
+export const scenarioTemplate = (id: string, language: Language) => ({ pt: { ...SCENARIO_TEMPLATES, ...PORTUGUESE_MULTI_AGENT_TEMPLATES }, en: englishTemplates, ru: russianTemplates })[language][id] ?? MULTI_AGENT_TEMPLATES[id]

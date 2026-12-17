@@ -88,6 +88,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     },
     pr: new GhPrClient(),
     save,
+    // Orca refuses workers for a Run whose coordinator terminal was closed.
+    coordinatorTerminal: async run => (await orca.host.call('terminal.create', { workspaceId: run.workspaceId, title: `Pipeline: ${run.scenario.name}` })).terminalId,
     // The 'stay' return policy remembers its substitute agent across runs in plugin storage.
     preferences: {
       loadOverride: async () => (await orca.storage.get(AGENT_OVERRIDE_KEY) ?? undefined) as AgentOverride | undefined,
@@ -309,12 +311,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('scenario.validate', async ({ source }) => json({ scenario: parseScenario(source) }))
   orca.panels.handle('beads.action', async ({ workspaceId, id, action }) => {
     await initialize()
-    if (!beadsEnabled) throw new Error('Интеграция Beads выключена. Задачи pipeline доступны без неё.')
+    if (!beadsEnabled) throw new Error('O Beads está desligado. As tarefas do pipeline funcionam sem ele.')
     const workspace = (await workspaces(workspaceId)).find((candidate) => candidate.id === workspaceId)
-    if (!workspace) throw new Error('Workspace не найден')
+    if (!workspace) throw new Error('Workspace não encontrado')
     const beads = beadsFor(workspace.path)
     if (action === 'claim') await beads.claim(id)
-    else if (action === 'close') await beads.close(id, 'Закрыто из Agent Pipeline')
+    else if (action === 'close') await beads.close(id, 'Fechada pelo Agent Pipeline')
     else await beads.reopen(id)
     return dashboard(workspaceId)
   })
@@ -324,7 +326,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return json({ plans: planner.list().filter(plan => !workspaceId || plan.workspaceId === workspaceId) })
   })
   const openEditor = async (workspace: Workspace, source: string) => {
-    if (workspace.hostId && workspace.hostId !== 'local') throw new Error('Редактор планов пока открывает локальные проекты')
+    if (workspace.hostId && workspace.hostId !== 'local') throw new Error('Por enquanto o editor de planos só abre projetos locais')
     const directory = join(workspace.path, '.agent-pipeline', 'plans')
     await mkdir(directory, { recursive: true })
     const path = join(directory, `${randomUUID()}.pipeline.yaml`)
@@ -335,22 +337,22 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   orca.panels.handle('editor.open', async ({ workspaceId, source }) => {
     const workspace = (await workspaces(workspaceId)).find(item => item.id === workspaceId)
-    if (!workspace) throw new Error('Выберите проект')
+    if (!workspace) throw new Error('Escolha um projeto')
     parseScenario(source)
     return { path: await openEditor(workspace, source) }
   })
   orca.panels.handle('editor.publish', async ({ source, workspaceId }) => {
     parseScenario(source)
-    if (!workspaceId || !(await workspaces(workspaceId)).some(item => item.id === workspaceId)) throw new Error('Откройте редактор из проекта в Agent Pipeline')
+    if (!workspaceId || !(await workspaces(workspaceId)).some(item => item.id === workspaceId)) throw new Error('Abra o editor a partir de um projeto no Agent Pipeline')
     orca.panels.post('scenario.changed', { source, workspaceId })
     return { ok: true as const }
   })
   orca.panels.handle('plan.start', async ({ workspaceId, objective, agent, model, effort }) => {
     await initialize()
-    if (!objective.trim()) throw new Error('Опишите задачу для planner')
+    if (!objective.trim()) throw new Error('Descreva a tarefa para o planejador')
     const workspace = (await workspaces(workspaceId)).find((candidate) => candidate.id === workspaceId)
-    if (!workspace) throw new Error('Выберите проект')
-    const outputPath = await openEditor(workspace, '# Planner составляет сценарий. После завершения здесь появится YAML.\n')
+    if (!workspace) throw new Error('Escolha um projeto')
+    const outputPath = await openEditor(workspace, '# O planejador está montando o cenário. O YAML aparece aqui quando ele terminar.\n')
     const { terminalId } = await orca.host.call('terminal.create', { workspaceId, title: 'Pipeline planner' })
     const plan = await planner.start(workspace, terminalId, objective, agent, { outputPath, model, effort })
     await orca.host.call('workspace.open', { workspaceId }).catch(error => orca.log(`Open planner workspace: ${message(error)}`))
@@ -361,7 +363,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await initialize(true)
     const plan = planner.get(id)
     const workspace = (await workspaces(plan.workspaceId)).find(item => item.id === plan.workspaceId)
-    if (!workspace || !plan.outputPath) throw new Error('У этого старого плана нет отдельного документа. Откройте текущий сценарий кнопкой редактора.')
+    if (!workspace || !plan.outputPath) throw new Error('Este plano antigo não tem documento próprio. Use o botão de abrir o editor em uma aba para ver o cenário atual.')
     await orca.host.call('workspace.open', { workspaceId: workspace.id })
     await orca.host.call('editor.open', { workspaceId: workspace.id, path: relative(workspace.path, plan.outputPath) })
     return { opened: true as const }
@@ -382,9 +384,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     await initialize()
     const scenario = parseScenario(source)
     const sourceWorkspace = (await workspaces(workspaceId)).find((candidate) => candidate.id === workspaceId)
-    if (!sourceWorkspace) throw new Error('Выберите доступный workspace')
+    if (!sourceWorkspace) throw new Error('Escolha um workspace disponível')
     if (paired(sourceWorkspace)) throw new Error('Use the project executors on the selected host.')
-    if (separateWorkspace && workspaceRestrictionConflicts(scenario, sourceWorkspace.path).length) throw new Error(`В заданиях разрешена работа только в ${sourceWorkspace.path}. Выберите «Работать в указанной папке» или измените ограничения перед созданием отдельного workspace.`)
+    if (separateWorkspace && workspaceRestrictionConflicts(scenario, sourceWorkspace.path).length) throw new Error(`As instruções só permitem trabalhar em ${sourceWorkspace.path}. Escolha “Usar a pasta exigida” ou edite as restrições antes de criar um workspace separado.`)
     const workspace = separateWorkspace ? await client.createPipelineWorkspace(sourceWorkspace, scenario.name) : sourceWorkspace
     const reviewBase = separateWorkspace ? head(workspace.path) : undefined
     const { terminalId } = await orca.host.call('terminal.create', {
@@ -414,10 +416,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('run.open', async ({ id, dispatchId }) => {
     await initialize(true)
     const run = coordinator.list().find(run => run.id === id) ?? terminalBridge.get(id)
-    if (!run) throw new Error(`Запуск ${id} не найден`)
+    if (!run) throw new Error(`Execução ${id} não encontrada`)
     if (dispatchId) {
       const task = Object.values(run.tasks).find(task => task.attempts.some(attempt => attempt.dispatchId === dispatchId) || task.history?.some(revision => revision.attempts.some(attempt => attempt.dispatchId === dispatchId)) || task.startup?.dispatchId === dispatchId)
-      if (!task) throw new Error('Попытка не принадлежит этому запуску')
+      if (!task) throw new Error('Esta tentativa pertence a outra execução')
       const step = run.scenario.steps.find(step => step.id === task.stepId)
       await client.openWorker(dispatchId, step?.placement.host)
     } else {
@@ -446,18 +448,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.panels.handle('run.recover', async ({ id, stepId }) => {
     await initialize(false, id)
-    if (!terminalBridge.get(id)) throw new Error('Восстановление Pi-контекста доступно для консольных запусков')
+    if (!terminalBridge.get(id)) throw new Error('A recuperação do contexto do Pi só existe para execuções no terminal')
     return json({ run: await terminalBridge.control(id, 'recover', { stepId }) })
   })
   let repairJob: { id: string; promise: Promise<{ dashboard: Dashboard; report: RecoveryReport }> } | undefined
   orca.panels.handle('run.repair', async ({ id }) => {
     await initialize(true)
     if (repairJob) {
-      if (repairJob.id !== id) throw new Error('Сейчас восстанавливается другой прогон. Дождитесь результата.')
+      if (repairJob.id !== id) throw new Error('Outra execução está sendo recuperada. Aguarde o resultado.')
       return repairJob.promise
     }
     const operation = async () => {
-      const report: RecoveryReport = { runId: id, status: 'checking', messages: ['Проверяю журнал запуска и фактических исполнителей.'], updatedAt: new Date().toISOString() }
+      const report: RecoveryReport = { runId: id, status: 'checking', messages: ['Comparando o registro de início com as sessões ativas dos agentes.'], updatedAt: new Date().toISOString() }
       const publish = async () => {
         report.updatedAt = new Date().toISOString()
         await storage.set('pipeline.recovery.v1', json(report))
@@ -471,15 +473,15 @@ export default function activate(orca: OrcaWorkerApi): void {
           if (run.status === 'paused') run = await terminalBridge.control(id, 'resume')
           else if (run.status === 'failed') run = await terminalBridge.control(id, 'retry')
           report.status = run.status === 'done' ? 'complete' : run.status === 'running' ? 'continued' : 'blocked'
-          report.messages.push(`Консольный прогон: ${run.status}.`)
+          report.messages.push(`Execução no terminal: ${run.status}.`)
         } else {
           const run = coordinator.get(id)
           if (['done', 'cancelled'].includes(run.status)) {
             report.status = run.status === 'done' ? 'complete' : 'blocked'
-            report.messages.push(run.status === 'done' ? 'Прогон уже завершён.' : 'Прогон отменён. Для нового выполнения создайте новый прогон.')
+            report.messages.push(run.status === 'done' ? 'Esta execução já terminou.' : 'Esta execução foi cancelada. Crie uma nova execução para começar de novo.')
           } else {
             const scope = await client.pendingScope(coordinator.list())
-            if (scope.ambiguous) throw new Error(`Операция ${scope.ambiguous} не сопоставлена единственной сохранённой задаче.`)
+            if (scope.ambiguous) throw new Error(`A operação ${scope.ambiguous} não corresponde a uma única tarefa salva.`)
             if (run.status === 'running') await coordinator.pause(id)
             report.messages.push(...await client.repairPendingLaunches(coordinator.list(), id))
             await storage.set(RUNS_KEY, json(coordinator.list()))
@@ -492,7 +494,7 @@ export default function activate(orca: OrcaWorkerApi): void {
               if (replacement) {
                 run.status = 'failed'
                 await coordinator.queueRecoveryAgent(id, step.id, replacement)
-                report.messages.push(`${step.title}: ${disabled} выключен; использую резервного ${replacement}.`)
+                report.messages.push(`${step.title}: ${disabled} está desativado; usando o agente reserva ${replacement}.`)
               }
             }
             await publish()
@@ -508,7 +510,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             await coordinator.tick(id)
             const waiting = Object.values(run.tasks).find(task => task.unconfirmedStart || task.unconfirmedChecks || task.gateId && task.status === 'blocked' || task.questions?.some(question => question.state === 'waiting'))
             report.status = run.status === 'done' ? 'complete' : run.status === 'running' && !waiting ? 'continued' : 'blocked'
-            report.messages.push(report.status === 'continued' ? 'Прогон продолжен с сохранёнными результатами завершённых шагов.' : report.status === 'complete' ? 'Прогон завершён.' : waiting?.gateId ? 'Нужно ваше решение по подтверждению шага.' : waiting?.questions?.some(question => question.state === 'waiting') ? `Агенту нужен ответ: ${waiting.questions.find(question => question.state === 'waiting')!.question}` : waiting?.error ?? run.error ?? 'Продолжение требует дополнительных данных. Откройте проблемный шаг.')
+            report.messages.push(report.status === 'continued' ? 'Execução retomada. Os resultados dos passos concluídos estão salvos.' : report.status === 'complete' ? 'Execução concluída.' : waiting?.gateId ? 'Este passo precisa da sua aprovação.' : waiting?.questions?.some(question => question.state === 'waiting') ? `O agente precisa de uma resposta: ${waiting.questions.find(question => question.state === 'waiting')!.question}` : waiting?.error ?? run.error ?? 'Faltam dados para continuar. Abra o passo com problema.')
           }
         }
       } catch (error) {
@@ -587,7 +589,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.panels.handle('run.switch-agent', async ({ id, stepId }) => {
     await initialize(false, id)
-    if (terminalBridge.get(id)) throw new Error('Переключите активного исполнителя из консоли после подтверждённой остановки')
+    if (terminalBridge.get(id)) throw new Error('Troque o agente ativo pelo terminal depois que a parada dele for confirmada')
     await coordinator.switchAgent(id, stepId)
     return json({ run: coordinator.get(id) })
   })
@@ -634,7 +636,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       } finally { recovering = false }
     })().catch(error => { initialization = undefined; throw error })
     return initialization.then(() => {
-      if (!readOnly && repairJob) throw new Error('Дождитесь завершения диагностики прогона.')
+      if (!readOnly && repairJob) throw new Error('Aguarde o fim do diagnóstico da execução.')
       if (!readOnly && isBlocked(runId)) throw new Error(recoveryWarning)
     })
   }

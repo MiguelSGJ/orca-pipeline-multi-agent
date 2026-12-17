@@ -160,7 +160,7 @@ test('legacy branch fields require explicit v2 and unknown scenario versions rem
   const source = 'name: branch\nobjective: Branch\nsteps:\n  - id: audit\n    title: Audit\n    spec: Read\n    agent: pi\n    acceptance: [pwd]\n    when: {step: previous, field: verdict, equals: ok}\n'
   assert.throws(() => parseScenario(source), /version: 2/)
   assert.equal(parseScenario('version: 2\n' + source.replace(/    when:.*\n/, '')).version, 2)
-  assert.throws(() => parseScenario('version: 3\n' + source.replace(/    when:.*\n/, '')), /версии/)
+  assert.throws(() => parseScenario('version: 3\n' + source.replace(/    when:.*\n/, '')), /versões/)
 })
 
 test('provider limits apply across executor aliases and writing a checkout is serialized', async t => {

@@ -10,13 +10,13 @@ const model = (): ViewModel => ({ project: '/project', stage: 1, goal: 'Audit', 
 test('messages preserve free text and answers require a waiting question', () => {
   assert.deepEqual(interactionCommand(':send keep $X; "quotes"\nnext line'), { text: 'keep $X; "quotes"\nnext line' })
   assert.deepEqual(interactionCommand(':answer yes', 'q1'), { text: 'yes', questionId: 'q1' })
-  assert.throws(() => interactionCommand(':answer yes'), /вопроса/)
+  assert.throws(() => interactionCommand(':answer yes'), /pergunta/)
   assert.equal(interactionCommand(':run'), undefined)
 })
 
 test('stage navigation requires a scenario, preserves draft, and does not start work', () => {
   const state = model()
-  assert.throws(() => setStage(state, 2), /сценарий/)
+  assert.throws(() => setStage(state, 2), /cenário/)
   state.scenario = scenario(); state.source = serializeScenario(state.scenario)
   const source = state.source
   setStage(state, 2); setStage(state, 3); setStage(state, 1)
@@ -25,12 +25,12 @@ test('stage navigation requires a scenario, preserves draft, and does not start 
 
 test('editor links are semantic dependencies, reject cycles and roundtrip to YAML', () => {
   const base = scenario()
-  assert.throws(() => editScenario(base, 'link review audit', ['pi']), /цикл/)
+  assert.throws(() => editScenario(base, 'link review audit', ['pi']), /ciclo/)
   const independent = editScenario(base, 'unlink audit review', ['pi'])
   assert.deepEqual(independent.steps[1].needs, [])
   const linked = editScenario(independent, 'link audit review', ['pi'])
   assert.deepEqual(parseScenario(serializeScenario(linked)).steps[1].needs, ['audit'])
-  assert.throws(() => editScenario(linked, 'agent review missing', ['pi']), /Неизвестный/)
+  assert.throws(() => editScenario(linked, 'agent review missing', ['pi']), /desconhecido/)
 })
 
 test('terminal editor declares outputs, adds a typed condition and removes it with its connection', () => {

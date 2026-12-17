@@ -18,13 +18,13 @@ steps:
 })
 
 test('rejects prose or invalid YAML instead of starting it', () => {
-  assert.throws(() => extractYaml('name: no-fence'), /fenced YAML/)
+  assert.throws(() => extractYaml('name: no-fence'), /bloco YAML/)
   assert.throws(() => extractYaml('```yaml\nname: broken\n```'), /steps/)
 })
 
 test('rejects an unclosed YAML fence even if its contents form a valid scenario', () => {
   const truncated = '```yaml\nname: test\nobjective: test\nsteps:\n  - id: work\n    title: Work\n    spec: Work\n    agent: codex\n    acceptance: [pwd]\n'
-  assert.throws(() => extractYaml(truncated), /fenced YAML/)
+  assert.throws(() => extractYaml(truncated), /bloco YAML/)
   assert.equal(extractTaskYaml({ body: truncated }), undefined)
 })
 

@@ -126,17 +126,17 @@ export class TerminalRunBridge {
 
   async control(id: string, command: string, fields: Pick<Request, 'stepId' | 'agent' | 'resolution'> = {}): Promise<PipelineRun> {
     const location = this.locations.get(id)
-    if (!location) throw new Error('Запуск консоли не найден в выбранном проекте')
+    if (!location) throw new Error('A execução do terminal não foi encontrada no projeto selecionado')
     let result: PipelineRun | undefined
     if (command === 'status') result = await this.lookup(location.workspace, id)
     else {
       try { result = await this.dispatch(location.workspace, { id: randomUUID(), command, runId: id, ...fields }) as PipelineRun }
       catch (error) {
-        if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('Откройте консоль pipeline в этом проекте для управления запуском. Работа не перезапускалась.')
+        if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('Abra o terminal do pipeline neste projeto para controlar a execução. Nada foi reiniciado.')
         throw error
       }
     }
-    if (!result || result.id !== id) throw new Error('Ответ консоли не соответствует запуску')
+    if (!result || result.id !== id) throw new Error('A resposta do terminal é de outra execução')
     const run = { ...result, backend: location.run.backend, controller: 'terminal' as const, workspaceId: location.workspace.id, sourceWorkspaceId: location.workspace.id }
     this.locations.set(id, { workspace: location.workspace, run })
     return run
@@ -144,10 +144,10 @@ export class TerminalRunBridge {
 
   async message(id: string, stepId: string, message: UserMessage): Promise<{ run: PipelineRun; receipt: MessageReceipt }> {
     const location = this.locations.get(id)
-    if (!location) throw new Error('Запуск консоли не найден в выбранном проекте')
+    if (!location) throw new Error('A execução do terminal não foi encontrada no projeto selecionado')
     const result = await this.dispatch(location.workspace, { id: randomUUID(), command: 'send', runId: id, stepId,
       messageId: message.id, text: message.text, questionId: message.questionId }) as { run: PipelineRun; receipt: MessageReceipt }
-    if (result.run?.id !== id || result.receipt?.id !== message.id) throw new Error('Ответ консоли не соответствует сообщению')
+    if (result.run?.id !== id || result.receipt?.id !== message.id) throw new Error('A resposta do terminal é de outra mensagem')
     const run = { ...result.run, backend: location.run.backend, controller: 'terminal' as const, workspaceId: location.workspace.id, sourceWorkspaceId: location.workspace.id }
     this.locations.set(id, { workspace: location.workspace, run })
     return { run, receipt: result.receipt }

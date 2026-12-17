@@ -10,7 +10,9 @@ const QUOTA = [
   /resource[_\s-]?exhausted/i,
   /(?:weekly|monthly|daily|5-hour|session)\s+(?:usage\s+)?limit/i,
   /you(?:'ve| have) (?:reached|hit|exceeded) your limit\b/i,
-  /исчерпан\s+лимит/i
+  /исчерпан\s+лимит/i,
+  /limite\s+(?:de\s+(?:uso|cota)\s+)?(?:atingido|esgotado|excedido)/i,
+  /cota\s+(?:esgotada|excedida|atingida)/i
 ]
 // A temporary throttle: a bare 429 or "rate limit" is not proof the plan is spent.
 const RATE_LIMIT = [/\b429\b/, /rate[_\s-]?limit(?:ed)?/i, /too\s+many\s+requests/i]
@@ -70,22 +72,22 @@ export function redactValue(value: unknown): unknown {
 export function handoffFor(step: ScenarioStep, attempts: Attempt[]): string {
   const history = attempts.map((attempt, index) => {
     const lines = [
-      `Attempt ${index + 1}: ${attempt.agent} — ${attempt.status}${attempt.reason ? ` (${attempt.reason})` : ''}`,
-      `Time: ${attempt.startedAt}${attempt.finishedAt ? ` → ${attempt.finishedAt}` : ''}`
+      `Tentativa ${index + 1}: ${attempt.agent} — ${attempt.status}${attempt.reason ? ` (${attempt.reason})` : ''}`,
+      `Horário: ${attempt.startedAt}${attempt.finishedAt ? ` → ${attempt.finishedAt}` : ''}`
     ]
-    if (attempt.filesModified?.length) lines.push(`Files: ${attempt.filesModified.join(', ')}`)
+    if (attempt.filesModified?.length) lines.push(`Arquivos: ${attempt.filesModified.join(', ')}`)
     if (attempt.checks?.length) {
-      lines.push('Checks:', ...attempt.checks.map((check) => `- ${check.command} → ${check.exitCode ?? 'unknown'}`))
+      lines.push('Verificações:', ...attempt.checks.map((check) => `- ${check.command} → ${check.exitCode ?? 'unknown'}`))
     }
-    if (attempt.output) lines.push(`Output (redacted, bounded):\n${redactSecrets(attempt.output.slice(-4_000))}`)
+    if (attempt.output) lines.push(`Saída (sem segredos, reduzida):\n${redactSecrets(attempt.output.slice(-4_000))}`)
     return lines.join('\n')
   }).join('\n\n')
   return [
     'Continuation checkpoint v1',
-    `Step: ${step.id} — ${step.title}`,
-    'Продолжи в том же workspace с текущего состояния. Не начинай задачу заново и не повторяй подтверждённую работу. Сначала проверь git status/diff и существующие артефакты.',
-    `Acceptance, требующий подтверждения:\n${step.acceptance.map((command) => `- ${command}`).join('\n')}`,
-    `Attempts:\n${history || 'Предыдущий вывод недоступен.'}`,
-    'После продолжения приложи к worker_done список изменённых файлов и фактические результаты всех проверок.'
+    `Passo: ${step.id} — ${step.title}`,
+    'Continue no mesmo workspace, a partir do estado atual. Não recomece a tarefa nem repita trabalho já confirmado. Primeiro confira o git status/diff e os artefatos existentes.',
+    `Verificações que ainda precisam ser confirmadas:\n${step.acceptance.map((command) => `- ${command}`).join('\n')}`,
+    `Tentativas:\n${history || 'A saída anterior não está disponível.'}`,
+    'Ao terminar, inclua no worker_done a lista de arquivos alterados e o resultado real de cada verificação.'
   ].join('\n\n').slice(0, 12_000)
 }

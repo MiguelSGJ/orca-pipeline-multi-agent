@@ -123,7 +123,7 @@ test('repair limit creates distinct rounds and terminates without repeating repa
   assert.deepEqual(run.scenario.steps.filter(step => step.role === 'repair').map(step => step.id), ['author-repair-1', 'author-repair-2'])
   assert.equal(run.tasks['author-evidence'].attempts.length, 3)
   assert.equal(store.list('attempt:').length, 6)
-  assert.match(run.tasks['author-evidence'].error!, /лимит исправлений/)
+  assert.match(run.tasks['author-evidence'].error!, /limite de correções/)
 })
 
 test('canonical BLOCKED does not create a repair even when findings mention FIX-FIRST', async t => {

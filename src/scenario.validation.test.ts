@@ -13,11 +13,11 @@ steps:
 
 test('rejects duplicate step IDs', () => {
   const duplicate = `${valid}${valid.split('steps:\n')[1]}`
-  assert.throws(() => parseScenario(duplicate), /повторяющийся id/)
+  assert.throws(() => parseScenario(duplicate), /id repetido/)
 })
 
 test('rejects an unknown dependency', () => {
-  assert.throws(() => parseScenario(valid.replace('    agent: codex', '    needs: [missing]\n    agent: codex')), /неизвестная зависимость missing/)
+  assert.throws(() => parseScenario(valid.replace('    agent: codex', '    needs: [missing]\n    agent: codex')), /dependência desconhecida missing/)
 })
 
 test('rejects attempts outside one to three', () => {

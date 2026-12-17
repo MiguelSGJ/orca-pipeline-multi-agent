@@ -30,14 +30,14 @@ export class SavedProjects implements ProjectResolver {
     return [...unique.values()]
   }
   async resolve(selector: string, snapshot?: readonly Project[]): Promise<Project> {
-    if (!selector.trim()) throw new Error('Укажите номер, имя или путь проекта')
+    if (!selector.trim()) throw new Error('Informe o número, o nome ou o caminho do projeto')
     const projects = snapshot ?? await this.list()
     const matches = projects.filter(project => project.id === selector || project.name === selector)
-    if (matches.length > 1) throw new Error('Несколько проектов с таким именем; укажите ID или полный путь')
+    if (matches.length > 1) throw new Error('Há mais de um projeto com esse nome; informe o ID ou o caminho completo')
     const selected = /^[1-9]\d*$/.test(selector) ? projects[Number(selector) - 1] : matches[0]
-    if (/^[1-9]\d*$/.test(selector) && !selected) throw new Error('Номер проекта отсутствует в списке')
+    if (/^[1-9]\d*$/.test(selector) && !selected) throw new Error('Esse número de projeto não está na lista')
     const path = await realpath(selected?.path ?? resolve(selector))
-    if (!(await stat(path)).isDirectory()) throw new Error('Проект должен быть каталогом')
+    if (!(await stat(path)).isDirectory()) throw new Error('O projeto precisa ser uma pasta')
     return selected ? { ...selected, path } : { id: 'folder:' + path, workspaceId: 'folder:' + path, name: basename(path), path, kind: 'folder' }
   }
   async remember(project: Project): Promise<void> {

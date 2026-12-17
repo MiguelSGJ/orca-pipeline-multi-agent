@@ -20,10 +20,10 @@ test('saved projects resolve names, paths and the displayed numeric snapshot wit
   assert.equal((await new SavedProjects(registry.file).resolve('one')).path, a)
   const alias = join(root, 'alias'); await symlink(a, alias)
   assert.equal((await registry.resolve(alias)).path, a)
-  await assert.rejects(registry.resolve('3'), /Номер/)
-  await assert.rejects(registry.resolve(''), /Укажите/)
+  await assert.rejects(registry.resolve('3'), /número/)
+  await assert.rejects(registry.resolve(''), /Informe/)
   rows = [first, { ...second, name: first.name }]
-  await assert.rejects(registry.resolve('First'), /Несколько/)
+  await assert.rejects(registry.resolve('First'), /mais de um/)
   await writeFile(registry.file, JSON.stringify({ version: 99, projects: [] }))
   await assert.rejects(registry.list(), /Unsupported/)
 })

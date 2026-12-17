@@ -1,7 +1,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import { demoDashboard } from './testData'
-import { MULTI_AGENT_TEMPLATES, MULTI_AGENT_TEMPLATE_LABELS } from './workflow-templates'
+import { MULTI_AGENT_TEMPLATES, MULTI_AGENT_TEMPLATE_LABELS, PORTUGUESE_MULTI_AGENT_TEMPLATES, PORTUGUESE_MULTI_AGENT_TEMPLATE_LABELS } from './workflow-templates'
 import { scenarioTemplate } from './templates'
 import { parseScenario, serializeScenario } from './scenario'
 import { rehearsal } from '../packages/core/workflow-tools'
@@ -21,6 +21,18 @@ test('all eight templates exist, parse with the real schema and survive a YAML r
     assert.deepEqual(parseScenario(serializeScenario(draft)).steps.map(step => step.id), scenario.steps.map(step => step.id), 'the editor roundtrip keeps every step')
     assert.equal(scenario.pullRequest?.merge ?? false, false, `${id} never merges automatically`)
     assert.ok(scenarioTemplate(id, 'ru'), 'the Russian picker falls back to the English template')
+  }
+})
+
+test('the Portuguese templates differ from the English ones only in text', () => {
+  assert.deepEqual(Object.keys(PORTUGUESE_MULTI_AGENT_TEMPLATE_LABELS), ids)
+  const shape = (source: string) => {
+    const scenario = parseScenario(source, { expandEvidence: false })
+    return { ...scenario, objective: '', steps: scenario.steps.map(step => ({ ...step, title: '', spec: '', approval: step.approval ? 'sim' : undefined })) }
+  }
+  for (const id of ids) {
+    assert.deepEqual(shape(PORTUGUESE_MULTI_AGENT_TEMPLATES[id]), shape(MULTI_AGENT_TEMPLATES[id]))
+    assert.equal(scenarioTemplate(id, 'pt'), PORTUGUESE_MULTI_AGENT_TEMPLATES[id])
   }
 })
 

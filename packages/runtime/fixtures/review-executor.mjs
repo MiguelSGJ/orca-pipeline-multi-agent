@@ -10,7 +10,7 @@ if (evidence) {
   text = JSON.stringify({ pipelineReview: { version: 1, verdict, findings: verdict === 'BLOCKED' ? 'Missing external input; FIX-FIRST cannot resolve it.' : `Observed report.txt=${content.trim()}; required READY.` }, report: 'Independent file inspection' })
 } else if (mode === 'quota-report') text = 'Example log mentions quota exceeded 429; the executor itself succeeded.'
 else {
-  const repaired = prompt.includes('Исправление') && mode !== 'always-fix'
+  const repaired = prompt.includes('Correção') && mode !== 'always-fix'
   await writeFile('report.txt', repaired ? 'READY\n' : 'DRAFT\n')
   text = repaired ? 'Repaired report.txt to READY' : 'Created intentional DRAFT calibration defect'
 }

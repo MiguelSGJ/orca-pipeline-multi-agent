@@ -387,7 +387,7 @@ test('repair action keeps one stable position and preserves navigation during pr
 test('opens a repository scenario, previews its review and approval, and saves the edited draft', async () => {
   const source = DEFAULT_SCENARIO.replace('agent: codex', 'agent: codex\n    reviewAgent: claude\n    approval: Approve this change?')
   const calls: string[] = []
-  const view = await mount(panel, { host: mockHost({ requests: {
+  const view = await mount(panel, { host: mockHost({ settings: { interfaceLanguage: 'en' },  requests: {
     'dashboard.get': () => demoDashboard,
     'scenario.files': () => ({ names: ['example.yaml'] }),
     'scenario.open': ({ name }) => { assert.equal(name, 'example.yaml'); return { source } },
@@ -422,7 +422,7 @@ test('a folder restored from 0.1.3 previews and starts in its actual directory',
   const folder = { ...demoDashboard.workspaces[0], kind: 'folder' as const, branch: null }
   const requests: boolean[] = []
   const view = await mount(panel, {
-    host: mockHost({ requests: {
+    host: mockHost({ settings: { interfaceLanguage: 'en' },  requests: {
       'dashboard.get': () => ({ ...demoDashboard, workspaces: [folder] }),
       'run.start': input => { requests.push(input.separateWorkspace === true); return { run: demoRun } }
     } }),
@@ -440,7 +440,7 @@ test('a folder restored from 0.1.3 previews and starts in its actual directory',
 test('creates a project on the chosen host and selects its workspace', async () => {
   const workspace = {...demoDashboard.workspaces[0], id:'runtime:example/new', name:'Example / New', hostId:'runtime:example', path:'/projects/New'}
   let created = false
-  const host = mockHost({requests:{
+  const host = mockHost({ settings: { interfaceLanguage: 'en' }, requests:{
     'dashboard.get': () => ({...demoDashboard,hosts:[{id:'example',name:'Example host'}],workspaces:[...demoDashboard.workspaces,...(created?[workspace]:[])]}),
     'hosts.projects': () => ({workspaces:[]}),
     'projects.catalog': ({host}) => ({directory:'/projects',templates:host === 'example' ? [{id:'sample',label:'Sample'}] : []}),
@@ -465,7 +465,7 @@ test('retries the paired project catalog after restart without exposing executio
   const workspace = {...demoDashboard.workspaces[0],id:'runtime:example/attempt',name:'Old test copy',hostId:'runtime:example'}
   let dashboardOnline = false
   let catalogOnline = false
-  const host = mockHost({requests:{
+  const host = mockHost({ settings: { interfaceLanguage: 'en' }, requests:{
     'dashboard.get': () => {
       if (!dashboardOnline) throw new Error('Host offline')
       return {...demoDashboard,hosts:[{id:'example',name:'Example host'}],workspaces:[workspace]}
@@ -501,7 +501,7 @@ test('opens locally by default and switches back to local after a saved VM fails
       'pipeline.workspace':restoreVm ? vm.id : '',
       'pipeline.catalog-host':{id:'example',name:'Example host'},
       'pipeline.run-mode':'new'
-    }},host:mockHost({requests:{
+    }},host:mockHost({ settings: { interfaceLanguage: 'en' }, requests:{
       'dashboard.get': ({workspaceId,host}) => {
         requests.push(workspaceId ?? host ?? '')
         if (workspaceId === vm.id) throw new Error('VM offline')
@@ -544,7 +544,7 @@ steps:
   const track = (id: string, label: string) => ({track:label,filename:id+'.yaml',source:source.replace('Inspect the inputs','Inspect '+id)})
   const edited = source.replace('Reconcile the price totals','Reconcile all price totals')
   const calls: string[] = []
-  const view = await mount(panel,{persisted:{plugin:{'pipeline.selected-host':'runtime:example'}},host:mockHost({requests:{
+  const view = await mount(panel,{persisted:{plugin:{'pipeline.selected-host':'runtime:example'}},host:mockHost({ settings: { interfaceLanguage: 'en' }, requests:{
     'dashboard.get': () => ({...demoDashboard,hosts:[{id:'example',name:'Example host'}]}),
     'projects.catalog': () => ({directory:'/projects',templates:[{id:'product',label:'Example suite',profile:{
       tracks:{flow:track('flow','A'),fix:track('fix','B'),cr:track('cr','C')},
@@ -625,7 +625,7 @@ test('keeps edits to a track template when binding a free-text task', async () =
   const workspace = {...demoDashboard.workspaces[0],id:'runtime:example/copy',hostId:'runtime:example'}
   const source = 'name: development\nobjective: Template objective\nsteps:\n- id: build\n  title: Design\n  agent: cline\n  spec: Draft the design\n  acceptance: [git diff --check]\n'
   const track = {track:'A',filename:'development.yaml',source}
-  const view = await mount(panel,{persisted:{plugin:{'pipeline.selected-host':'runtime:example','pipeline.sdd-task':'Example package'}},host:mockHost({requests:{
+  const view = await mount(panel,{persisted:{plugin:{'pipeline.selected-host':'runtime:example','pipeline.sdd-task':'Example package'}},host:mockHost({ settings: { interfaceLanguage: 'en' }, requests:{
     'dashboard.get': () => ({...demoDashboard,hosts:[{id:'example',name:'Example host'}]}),
     'projects.catalog': () => ({directory:'/projects',templates:[{id:'suite',label:'Suite',profile:{
       tracks:{flow:track,fix:{...track,track:'B'},cr:{...track,track:'C'}},repositories:[],historyPaths:[]

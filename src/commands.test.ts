@@ -9,20 +9,20 @@ test('allows ordinary test and inspection commands', () => {
 })
 
 test('rejects destructive and network commands by default', () => {
-  assert.throws(() => validateCommand('rm -rf dist'), /destructive/)
-  assert.throws(() => validateCommand('git push origin main'), /destructive/)
-  assert.throws(() => validateCommand('curl https://example.com'), /сетевая/)
+  assert.throws(() => validateCommand('rm -rf dist'), /comando destrutivo/)
+  assert.throws(() => validateCommand('git push origin main'), /comando destrutivo/)
+  assert.throws(() => validateCommand('curl https://example.com'), /de rede/)
 })
 
 test('enforces an explicit allowlist', () => {
   validateAcceptance(['pnpm test', 'pnpm lint'], { allowedCommands: ['pnpm'] })
-  assert.throws(() => validateCommand('npm test', { allowedCommands: ['pnpm'] }), /allowlist/)
+  assert.throws(() => validateCommand('npm test', { allowedCommands: ['pnpm'] }), /lista permitida/)
 })
 
 test('read-only mode permits inspection but not builds', () => {
   validateCommand('git diff --stat', { readOnly: true })
   validateCommand('pwd', { readOnly: true })
-  assert.throws(() => validateCommand('pnpm test', { readOnly: true }), /read-only/)
+  assert.throws(() => validateCommand('pnpm test', { readOnly: true }), /somente leitura/)
 })
 
 test('rejects shell commands before a run is created', () => {
@@ -34,7 +34,7 @@ steps:
     spec: Work
     agent: codex
     acceptance: [rm -rf /]
-`), /destructive/)
+`), /comando destrutivo/)
 })
 
 test('parses and applies a scenario command policy', () => {
@@ -61,5 +61,5 @@ steps:
     spec: Work
     agent: codex
     acceptance: [pnpm test]
-`), /allowlist/)
+`), /lista permitida/)
 })

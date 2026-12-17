@@ -1,3 +1,4 @@
+import { envelopesIn } from './envelope'
 import type { Condition, OutputSchema, PipelineTask, Predicate, ResultValue, ScenarioStep, StructuredData } from './types'
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -55,21 +56,21 @@ export function appendCondition(previous: Condition | undefined, clause: Conditi
   return { [group]: [...children, clause] } as Condition
 }
 
-export function conditionLabel(condition: Condition, language: 'en' | 'ru' = 'ru'): string {
-  if ('all' in condition) return '(' + condition.all.map(item => conditionLabel(item, language)).join(language === 'en' ? ' AND ' : ' И ') + ')'
-  if ('any' in condition) return '(' + condition.any.map(item => conditionLabel(item, language)).join(language === 'en' ? ' OR ' : ' ИЛИ ') + ')'
-  if (condition.op === 'exists') return `${condition.step}.${condition.field} ${condition.value ? (language === 'en' ? 'exists' : 'существует') : (language === 'en' ? 'is absent' : 'отсутствует')}`
+export function conditionLabel(condition: Condition, language: 'en' | 'ru' | 'pt' = 'pt'): string {
+  if ('all' in condition) return '(' + condition.all.map(item => conditionLabel(item, language)).join({ en: ' AND ', ru: ' И ', pt: ' E ' }[language]) + ')'
+  if ('any' in condition) return '(' + condition.any.map(item => conditionLabel(item, language)).join({ en: ' OR ', ru: ' ИЛИ ', pt: ' OU ' }[language]) + ')'
+  if (condition.op === 'exists') return `${condition.step}.${condition.field} ${condition.value ? { en: 'exists', ru: 'существует', pt: 'existe' }[language] : { en: 'is absent', ru: 'отсутствует', pt: 'não existe' }[language]}`
   const operators = { eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤' }
   return `${condition.step}.${condition.field} ${operators[condition.op]} ${JSON.stringify(condition.value)}`
 }
 
 export function conditionValue(type: 'string' | 'number' | 'boolean', op: Predicate['op'], text: string): ResultValue {
   if (op === 'exists' || type === 'boolean') {
-    if (text !== 'true' && text !== 'false') throw new Error('Укажите true или false')
+    if (text !== 'true' && text !== 'false') throw new Error('Informe true ou false')
     return text === 'true'
   }
   if (type === 'number') {
-    if (!text.trim() || !Number.isFinite(Number(text))) throw new Error('Укажите конечное число')
+    if (!text.trim() || !Number.isFinite(Number(text))) throw new Error('Informe um número finito')
     return Number(text)
   }
   return text
@@ -111,16 +112,18 @@ export function validateResult(schema: OutputSchema, value: unknown): Structured
 }
 
 // Text-only executors return one explicit JSON envelope, never inferred prose.
+// The envelope may sit inside a report; two different envelopes are refused.
 export function resultFromText(schema: OutputSchema, text: string): StructuredData {
-  const match = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(text.trim())
-  let value: unknown
-  try { value = JSON.parse(match?.[1] ?? text.trim()) } catch { throw new Error('Expected JSON {pipelineResult: {version: 1, data: {...}}, report: "..."}') }
-  if (!object(value) || !object(value.pipelineResult) || value.pipelineResult.version !== 1) throw new Error('Missing pipelineResult version 1 envelope')
-  return validateResult(schema, value.pipelineResult.data)
+  const envelopes = envelopesIn(text, 'pipelineResult').map(value => value.pipelineResult)
+  if (!envelopes.length) throw new Error('Resultado estruturado ausente: esperado o JSON {"pipelineResult":{"version":1,"data":{...}},"report":"..."}')
+  if (new Set(envelopes.map(value => JSON.stringify(value))).size > 1) throw new Error('O agente devolveu resultados estruturados diferentes na mesma resposta; nenhum foi aceito')
+  const envelope = envelopes[0]
+  if (!object(envelope) || envelope.version !== 1) throw new Error('O resultado estruturado precisa do envelope pipelineResult versão 1')
+  return validateResult(schema, envelope.data)
 }
 
 export function resultInstructions(schema: OutputSchema): string {
-  return `Structured result schema (all fields required unless required:false): ${JSON.stringify(schema)}. If submit_result is available, submit validated data using that tool, then return a human-readable report. Otherwise return your COMPLETE final report as a single JSON object {"pipelineResult":{"version":1,"data":{...}},"report":"evidence and limitations"}. No surrounding prose. Missing/invalid data fails the step independently of your report.`
+  return `Resultado estruturado (todos os campos são obrigatórios, exceto os com required:false): ${JSON.stringify(schema)}. Se a ferramenta submit_result existir, envie por ela os dados validados e depois escreva um relatório legível. Caso contrário, entregue o JSON {"pipelineResult":{"version":1,"data":{...}},"report":"evidências e limitações"}. Se você termina com "orca orchestration send --type worker_done", coloque esse JSON no --body, no lugar do resumo de três frases (prefira --body-file - com um heredoc para não ter problema com aspas). Dados ausentes ou inválidos fazem o passo falhar, mesmo que o relatório esteja bom.`
 }
 
 export function evaluateCondition(condition: Condition, tasks: Record<string, PipelineTask>): boolean {

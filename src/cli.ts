@@ -44,7 +44,7 @@ function payload(output: string): unknown {
   try {
     return JSON.parse(output)
   } catch {
-    throw new Error(`Команда вернула не JSON: ${output.slice(0, 300)}`)
+    throw new Error(`O comando não devolveu um JSON válido: ${output.slice(0, 300)}`)
   }
 }
 
@@ -69,6 +69,27 @@ export function resolveOrcaExecutable(platform = process.platform, environment =
 export function workspaceSelector(workspace: { id: string; kind: 'worktree' | 'folder' }): string {
   if (workspace.id.startsWith('identity:') || workspace.id.startsWith('folder:')) return workspace.id
   return `id:${workspace.id}`
+}
+
+/** Orca answered with an error that it documents as decided before any effect. */
+const REFUSED_BEFORE_START = new Set(['consumer_fenced', 'run_required', 'run_not_found', 'stable_pane_required', 'task_not_found', 'task_not_startable'])
+const COORDINATOR_UNBOUND = new Set(['consumer_fenced', 'run_required', 'stable_pane_required'])
+
+function orcaError(error: unknown): { code?: string; refused: boolean } {
+  const details = record(record(error).details), reply = record(details.error)
+  const code = typeof reply.code === 'string' ? reply.code : undefined
+  // A receipt means that something was created; only its own state can settle it.
+  const receipt = Object.keys(record(details.result)).length > 0
+  return { code, refused: !receipt && details.ok === false && (record(reply.data).effectsApplied === false || (code !== undefined && REFUSED_BEFORE_START.has(code))) }
+}
+
+/**
+ * Arguments that identify a mutation. A run may move to a new coordinator terminal,
+ * and a Task keeps its identity when an update rewords its generated instructions.
+ */
+function mutationIdentity(args: string[]): string {
+  const ignored = args[1] === 'task-create' ? ['--from', '--spec', '--deps'] : ['--from']
+  return JSON.stringify(args.filter((arg, index) => !ignored.includes(arg) && !ignored.includes(args[index - 1] ?? '')))
 }
 
 function argument(args: string[], key: string): string | undefined {
@@ -149,11 +170,21 @@ export class OrcaClient {
     const parsed = payload(result.stdout || result.stderr)
     const root = record(parsed)
     if (result.code !== 0 || root.ok === false) {
-      const error = new Error(errorMessage(parsed, `Orca завершила команду с кодом ${result.code}: ${result.stderr || result.stdout}`)) as Error & { details?: unknown }
+      const error = new Error(errorMessage(parsed, `O comando do Orca terminou com código ${result.code}: ${result.stderr || result.stdout}`)) as Error & { details?: unknown }
       error.details = parsed
       throw error
     }
     return record(root.result)
+  }
+
+  /** Waits for the agent's prompt. A menu on its screen needs a person, so say where to answer it. */
+  private async waitForAgent(handle: string, agent: string, timeoutMs: number): Promise<void> {
+    try { await this.call(['terminal', 'wait', '--terminal', handle, '--for', 'tui-idle', '--timeout-ms', String(timeoutMs)], timeoutMs + 5_000) }
+    catch (error) {
+      const reason = record(record(record(record(error).details).result).wait).blockedReason
+      if (typeof reason !== 'string') throw error
+      throw Object.assign(new Error(`O ${agent} abriu com um menu na tela e espera a sua resposta (${reason}). Responda na sessão dele e depois use Diagnosticar e continuar. A tarefa ainda não foi enviada.`), { details: record(error).details })
+    }
   }
 
   private async executeMutation(record: MutationRecord, timeoutMs?: number): Promise<Record<string, unknown>> {
@@ -176,7 +207,7 @@ export class OrcaClient {
     try {
       shown = await this.call(['orchestration', 'request-show', '--request', record.requestId])
     } catch {
-      throw original instanceof Error ? original : new Error(`Не удалось восстановить mutation ${record.requestId}`)
+      throw original instanceof Error ? original : new Error(`Não foi possível recuperar a operação ${record.requestId}`)
     }
     const requestData = recordRequest(shown)
     const status = shown.state ?? shown.status ?? requestData.state ?? requestData.status
@@ -186,7 +217,7 @@ export class OrcaClient {
       return receipt
     }
     if (status === 'pending') return this.executeMutation(record)
-    const error = new Error(`Orca не подтвердила mutation ${record.requestId}: ${String(status ?? 'absent')}${original instanceof Error ? `; ${original.message}` : ''}`)
+    const error = new Error(`O Orca não confirmou a operação ${record.requestId}: ${String(status ?? 'absent')}${original instanceof Error ? `; ${original.message}` : ''}`)
     await this.journal.put({ ...record, status: 'failed', error: error.message })
     throw error
   }
@@ -198,7 +229,7 @@ export class OrcaClient {
   private async mutate(args: string[], timeoutMs?: number, requestId: string = randomUUID()): Promise<Record<string, unknown>> {
     const previous = await this.mutationReceipt(requestId)
     if (previous) {
-      if (JSON.stringify(previous.args) !== JSON.stringify(args)) throw new Error('Mutation identity reused with different arguments')
+      if (mutationIdentity(previous.args) !== mutationIdentity(args)) throw new Error('Mutation identity reused with different arguments')
       if (previous.status === 'completed') return previous.result ?? {}
       if (previous.status === 'failed') throw new Error(previous.error ?? 'Native mutation previously failed')
       return this.recoverMutation(previous)
@@ -250,55 +281,55 @@ export class OrcaClient {
     for (const entry of (await this.journal.list()).filter(entry => belongs(entry) && entry.args[0] !== 'orchestration' && (entry.status === 'pending' || record(entry.result?.pipelineRecovery).kind))) {
       const flag = (name: string) => { const index = entry.args.indexOf(name); return index < 0 ? undefined : entry.args[index + 1] }
       const guardedEntry = isGuardedLaunch(entry)
-      if (!guardedEntry && (entry.args[0] !== 'agent' || entry.args[1] !== 'launch' || entry.args.includes('--prompt'))) throw new Error(`Не удалось автоматически сверить операцию ${entry.requestId}: требуется подтверждение её результата.`)
+      if (!guardedEntry && (entry.args[0] !== 'agent' || entry.args[1] !== 'launch' || entry.args.includes('--prompt'))) throw new Error(`Não foi possível conferir a operação ${entry.requestId} automaticamente. O resultado dela precisa ser confirmado.`)
       const agent = flag('--agent') ?? entry.launch?.agent
       const matches = launchMatches(entry, runs)
-      if (matches.length !== 1) throw new Error(`Операция ${entry.requestId} не сопоставлена единственной сохранённой задаче.`)
+      if (matches.length !== 1) throw new Error(`A operação ${entry.requestId} não corresponde a uma única tarefa salva.`)
       const { run, task, retryOf } = matches[0]
       if (entry.status !== 'pending' && !task.unconfirmedStart) continue
       const step = run.scenario.steps.find(step => step.id === task.stepId)
       const worktree = step?.placement.worktree === 'current' ? run.workspaceSelector ?? `path:${run.workspacePath}` : step?.placement.worktree
-      if (!step || (!guardedEntry && flag('--worktree') !== worktree) || ![step.agent, ...step.fallback].includes(agent ?? '') || step.placement.host !== 'local') throw new Error('Сохранённая операция не соответствует агенту и рабочей папке шага.')
+      if (!step || (!guardedEntry && flag('--worktree') !== worktree) || ![step.agent, ...step.fallback].includes(agent ?? '') || step.placement.host !== 'local') throw new Error('A operação salva não corresponde ao agente e à pasta de trabalho do passo.')
       const listed = await this.call(['orchestration', 'worker-list', '--run', run.runId])
-      if (!Array.isArray(listed.workers)) throw new Error('Orca не вернула полный список исполнителей; восстановление остановлено.')
+      if (!Array.isArray(listed.workers)) throw new Error('O Orca devolveu uma lista incompleta de agentes. A recuperação parou.')
       const known = new Set(task.attempts.map(attempt => attempt.dispatchId))
       if (task.startup) known.add(task.startup.dispatchId)
       const workers = listed.workers.map(record).filter(worker => worker.taskId === task.taskId && !known.has(String(worker.dispatchId)))
-      if (workers.length > 1) throw new Error('Для задачи обнаружены несколько неизвестных исполнителей. Повторный запуск не выполнялся.')
+      if (workers.length > 1) throw new Error('Há vários agentes desconhecidos para esta tarefa. Nada foi iniciado de novo.')
       if (workers.length === 1) {
         const id = workers[0].dispatchId
         const provider = record(record(workers[0].projection).provider).id ?? workers[0].agent
         const observedAgent = typeof provider === 'string' ? provider.split('/')[0] : undefined
-        if (!observedAgent || observedAgent !== agent) throw new Error('Агент найденного исполнителя не соответствует сохранённой операции.')
-        if (typeof id !== 'string') throw new Error('У найденного исполнителя нет подтверждённого Dispatch ID.')
+        if (!observedAgent || observedAgent !== agent) throw new Error('O agente encontrado não corresponde à operação salva.')
+        if (typeof id !== 'string') throw new Error('O agente encontrado não tem um Dispatch ID confirmado.')
         const shown = await this.call(['orchestration', 'worker-show', '--dispatch', id])
         const dispatch = record(shown.dispatch), worker = record(shown.worker)
         const accepted = Array.isArray(worker.effects) && worker.effects.some(effect => record(effect).kind === 'dispatch_input' && record(effect).state === 'accepted')
-        if (dispatch.id !== id || dispatch.runId !== run.runId || (dispatch.taskId ?? dispatch.task_id) !== task.taskId || (dispatch.retryOfDispatchId ?? undefined) !== retryOf || !accepted) throw new Error('Найденный исполнитель ещё не подтвердил приём задания.')
+        if (dispatch.id !== id || dispatch.runId !== run.runId || (dispatch.taskId ?? dispatch.task_id) !== task.taskId || (dispatch.retryOfDispatchId ?? undefined) !== retryOf || !accepted) throw new Error('O agente encontrado ainda não confirmou que recebeu a tarefa.')
         await this.journal.put({ ...entry, status: 'completed', result: { recoveredDispatchId: id, pipelineRecovery: { kind: 'adopted', runId: run.runId, taskId: task.taskId } } })
         task.attempts.push({ dispatchId: id, agent: observedAgent, status: 'running', startedAt: typeof dispatch.dispatchedAt === 'string' ? dispatch.dispatchedAt : new Date().toISOString() })
         task.status = 'running'; task.agent = observedAgent; task.recoveryAgent = undefined; task.unconfirmedStart = undefined; task.error = undefined; task.startup = undefined
-        notes.push(`${step.title}: найден уже запущенный исполнитель; повтор не создавался.`)
+        notes.push(`${step.title}: a sessão de agente que já estava aberta foi reaproveitada.`)
       } else {
         const native = (await this.listTasks(run.runId)).find(item => item.id === task.taskId)
-        if (!native || !['ready', 'pending'].includes(String(native.status)) || task.attempts.at(-1)?.status === 'running') throw new Error(`${step.title}: не подтверждено, что задача свободна для запуска.`)
+        if (!native || !['ready', 'pending'].includes(String(native.status)) || task.attempts.at(-1)?.status === 'running') throw new Error(`${step.title}: não há confirmação de que a tarefa esteja livre para iniciar.`)
         const identity = record(entry.result?.pipelineLaunchTerminal)
         // A guarded Claude terminal is never adopted after a crash: its identity
         // check cannot be replayed, so a fresh guarded launch is required.
         if (!guardedEntry && typeof identity.handle === 'string' && typeof identity.incarnationId === 'string') {
           const shown = record((await this.call(['terminal', 'show', '--terminal', identity.handle])).terminal)
-          if (shown.handle !== identity.handle || shown.incarnationId !== identity.incarnationId || shown.worktreeId !== identity.worktreeId || shown.worktreePath !== identity.worktreePath || shown.agentIdentity !== agent || shown.connected !== true || shown.writable !== true || record(shown.agentWait).reason) throw new Error('Исходное окно изменилось или ожидает действия пользователя. Новое окно не создавалось.')
-          await this.call(['terminal', 'wait', '--terminal', identity.handle, '--for', 'tui-idle', '--timeout-ms', '15000'], 20_000)
+          if (shown.handle !== identity.handle || shown.incarnationId !== identity.incarnationId || shown.worktreeId !== identity.worktreeId || shown.worktreePath !== identity.worktreePath || shown.agentIdentity !== agent || shown.connected !== true || shown.writable !== true || record(shown.agentWait).reason) throw new Error('A sessão original mudou ou está esperando uma ação sua. Nenhuma sessão nova foi criada.')
+          await this.waitForAgent(identity.handle, agent ?? 'agente', 15_000)
           const owned = { ...identity, runId: run.runId, taskId: task.taskId, agent }
           await this.journal.put({ ...entry, status: 'completed', result: { ...entry.result, pipelineOwnedTerminal: owned, pipelineRecovery: { kind: 'ready-terminal', runId: run.runId, taskId: task.taskId } } })
-          notes.push(`${step.title}: восстановлено исходное окно агента.`)
+          notes.push(`${step.title}: a sessão original do agente foi recuperada.`)
         } else {
-        await this.journal.put({ ...entry, status: 'failed', error: 'Проверено: запуск окна не передал задание; Task свободен, неизвестных Dispatch нет.', result: { pipelineRecovery: { kind: 'not-dispatched', runId: run.runId, taskId: task.taskId } } })
+        await this.journal.put({ ...entry, status: 'failed', error: 'Conferido: a sessão não recebeu a tarefa, que está livre para iniciar.', result: { pipelineRecovery: { kind: 'not-dispatched', runId: run.runId, taskId: task.taskId } } })
         }
 
         task.status = 'failed'; task.unconfirmedStart = undefined; task.pendingTerminalHandle = undefined
         run.status = 'failed'
-        notes.push(`${step.title}: подтверждено, что задание не было запущено.`)
+        notes.push(`${step.title}: confirmado que a tarefa não chegou a iniciar.`)
       }
       run.updatedAt = new Date().toISOString()
     }
@@ -311,15 +342,27 @@ export class OrcaClient {
     const journal = await this.journal.list()
     for (const task of Object.values(run.tasks).filter(task => task.unconfirmedStart)) {
       const known = new Set(task.attempts.map(attempt => attempt.dispatchId))
-      const expectedRetry = task.startup?.dispatchId ?? task.attempts.at(-1)?.dispatchId
+      const previous = task.attempts.at(-1)
+      const expectedRetry = task.startup?.dispatchId ?? (previous?.taskId && previous.taskId !== task.taskId ? undefined : previous?.dispatchId)
       const flag = (args: string[], name: string) => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1] }
       const operations = journal.filter(entry => entry.args[0] === 'orchestration' && entry.args[1] === 'worker-start' && flag(entry.args, '--run') === run.runId && flag(entry.args, '--task') === task.taskId && flag(entry.args, '--retry-of') === expectedRetry)
       const completed = operations.filter(entry => (entry.status === 'completed' || entry.status === 'failed') && entry.result).at(-1)?.result
       let id = completed ? record(completed.dispatch).id ?? completed.dispatchId ?? completed.dispatch_id ?? record(completed.worker).id ?? record(completed.launch).dispatchId : undefined
       if (typeof id !== 'string') {
         const listed = await this.call(['orchestration', 'worker-list', '--run', run.runId])
-        const candidates = Array.isArray(listed.workers) ? listed.workers.map(record).filter(worker => worker.taskId === task.taskId && typeof worker.dispatchId === 'string' && !known.has(worker.dispatchId)) : []
-        if (candidates.length === 1) id = candidates[0].dispatchId
+        const candidates = Array.isArray(listed.workers) ? listed.workers.map(record).filter(worker => worker.taskId === task.taskId && typeof worker.dispatchId === 'string' && !known.has(worker.dispatchId)) : undefined
+        if (candidates?.length === 1) id = candidates[0].dispatchId
+        // Orca answered the start with an error, or it was never sent, and its ledger
+        // shows no worker that this pipeline does not know: nothing is running.
+        else if (candidates?.length === 0 && operations.every(entry => entry.status === 'failed')) {
+          const native = (await this.listTasks(run.runId)).find(item => item.id === task.taskId)
+          if (native && !['dispatched', 'running'].includes(String(native.status))) {
+            task.unconfirmedStart = undefined; task.retryRequested = undefined; task.waitReason = undefined
+            task.status = 'failed'; task.activity = 'startup-failed'
+            task.error = operations.at(-1)?.error ?? task.error ?? 'O Orca confirmou que o agente não foi iniciado'
+            continue
+          }
+        }
       }
       if (typeof id !== 'string') throw new Error('Native startup receipt remains unknown; no replacement was started')
       const shown = await this.call(['orchestration', 'worker-show', '--dispatch', id, '--full'])
@@ -337,18 +380,18 @@ export class OrcaClient {
   }
 
   async createPipelineWorkspace(source: Workspace, name: string): Promise<Workspace> {
-    if (source.hostId && source.hostId !== 'local') throw new Error('Отдельный Pipeline workspace пока доступен для локального Git-проекта. Выберите локальный проект или отключите отдельный workspace.')
+    if (source.hostId && source.hostId !== 'local') throw new Error('Um workspace separado do Pipeline exige um projeto Git local. Escolha um projeto local ou desligue o workspace separado.')
     const shown = await this.call(['worktree', 'show', '--worktree', workspaceSelector(source)])
     const parent = record(shown.worktree)
     const repoId = parent.repoId
     const head = parent.head ?? record(parent.git).head
-    if (typeof repoId !== 'string' || typeof head !== 'string') throw new Error('Нужен Git workspace для создания Pipeline. Для обычной папки отключите отдельный workspace.')
+    if (typeof repoId !== 'string' || typeof head !== 'string') throw new Error('Criar um workspace do Pipeline exige Git. Para uma pasta comum, desligue o workspace separado.')
     const result = await this.call([
       'worktree', 'create', '--repo', `id:${repoId}`, '--name', `pipeline-${name}-${randomUUID().slice(0, 8)}`,
       '--parent-worktree', workspaceSelector(source), '--base-branch', head, '--setup', 'skip'
     ], 180_000)
     const workspace = record(result.worktree)
-    if (typeof workspace.id !== 'string' || typeof workspace.path !== 'string') throw new Error('Orca не вернула созданный workspace; проверьте левое меню перед повторным запуском.')
+    if (typeof workspace.id !== 'string' || typeof workspace.path !== 'string') throw new Error('O Orca não devolveu o workspace criado. Confira o menu lateral antes de tentar de novo.')
     return { id: workspace.id, kind: 'worktree', path: workspace.path, name: typeof workspace.displayName === 'string' ? workspace.displayName : `Pipeline: ${name}`, branch: typeof workspace.branch === 'string' ? workspace.branch : null, hostId: null }
   }
 
@@ -359,7 +402,9 @@ export class OrcaClient {
     if (!worker) return undefined
     // worker-list reports the settled state as `state`; `workerState` stays supported for older Orca builds.
     const workerState = String(worker.workerState ?? worker.state)
-    if (!['failed', 'abandoned', 'stopped', 'succeeded'].includes(workerState) || typeof worker.dispatchId !== 'string') throw new Error('У шага уже есть незавершённый или непроверенный запуск. Откройте его окно перед повтором.')
+    // A worker that finished its turn is not a failed startup: Orca refuses to retry from it.
+    if (workerState === 'succeeded') return undefined
+    if (!['failed', 'abandoned', 'stopped'].includes(workerState) || typeof worker.dispatchId !== 'string') throw new Error('Este passo já tem um início não concluído ou não confirmado. Confira a sessão dele antes de tentar de novo.')
     const terminalHandle = worker.agentTerminalHandle ?? worker.terminal
     return { dispatchId: worker.dispatchId, ...(typeof terminalHandle === 'string' ? { terminalHandle } : {}) }
   }
@@ -373,14 +418,14 @@ export class OrcaClient {
   async openWorker(dispatchId: string, environment = 'local'): Promise<void> {
     const result = await this.call(['orchestration', 'worker-show', '--dispatch', dispatchId, '--full'])
     const handle = record(result.worker).agentTerminalHandle ?? record(result.dispatch).assigneeHandle
-    if (typeof handle !== 'string' || handle.startsWith('structworker_')) throw new Error('Этот запуск создан фоновым агентом Orca. Его вывод доступен в истории попыток; новые локальные запуски открывают видимые окна.')
+    if (typeof handle !== 'string' || handle.startsWith('structworker_')) throw new Error('Esta execução usou um agente do Orca em segundo plano. A saída está no histórico de tentativas; novas execuções locais abrem sessões visíveis.')
     await this.call(['terminal', 'switch', '--terminal', handle, ...(environment !== 'local' ? ['--environment', environment] : [])])
   }
 
   async createRun(objective: string, coordinatorHandle: string): Promise<string> {
     const result = await this.mutate(['orchestration', 'run-create', '--objective', objective, '--from', coordinatorHandle])
     const id = record(result.run).id
-    if (typeof id !== 'string') throw new Error('Orca не вернула Run ID')
+    if (typeof id !== 'string') throw new Error('O Orca não devolveu o ID da execução')
     return id
   }
 
@@ -388,16 +433,34 @@ export class OrcaClient {
     await this.mutate(['orchestration', 'run-use', '--id', runId, '--from', coordinatorHandle])
   }
 
+  async coordinatorAlive(coordinatorHandle: string): Promise<boolean | undefined> {
+    try {
+      const shown = record((await this.call(['terminal', 'show', '--terminal', coordinatorHandle], 15_000)).terminal)
+      return typeof shown.connected === 'boolean' ? shown.connected : undefined
+    } catch (error) {
+      return ['terminal_handle_stale', 'terminal_not_found'].includes(orcaError(error).code ?? '') ? false : undefined
+    }
+  }
+
   reviseTask(run: PipelineRun, step: ScenarioStep, revision: number, spec: string, dependencies: string[]): Promise<string> {
     const requestId = operationUuid(`revision:${run.runId}:${step.id}:${revision}`)
     return this.createTask(run.runId, run.coordinatorHandle, step, spec, dependencies, requestId)
   }
 
-  prepareRetry(run: PipelineRun, step: ScenarioStep, task: PipelineTask): Promise<string | undefined> {
+  /**
+   * Orca retries only a failed or blocked Task, and gives up on one after three
+   * failures. A review whose worker finished, or such a Task, continues in a new one.
+   */
+  async prepareRetry(run: PipelineRun, step: ScenarioStep, task: PipelineTask): Promise<string | undefined> {
     const previous = task.attempts.at(-1)
-    if (!previous || !['review', 'acceptance', 'validation'].includes(previous.failure?.phase ?? '') || previous.taskId !== task.taskId) return Promise.resolve(undefined)
-    const requestId = operationUuid('after:' + previous.dispatchId)
-    return this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, true, run.workspacePath), run.scenario.version === 2 ? [] : step.needs.map(id => run.tasks[id].taskId), requestId)
+    if (!previous || (previous.taskId ?? task.taskId) !== task.taskId) return undefined
+    const failures = task.attempts.filter(attempt => (attempt.taskId ?? task.taskId) === task.taskId).length
+    if (!['review', 'acceptance', 'validation'].includes(previous.failure?.phase ?? '') && failures < 3) {
+      const native = (await this.listTasks(run.runId)).find(item => item.id === task.taskId)
+      if (native?.status !== 'completed') return undefined
+    }
+    const local = step.placement.host === 'local' && step.placement.worktree === 'current'
+    return this.createTask(run.runId, run.coordinatorHandle, step, taskSpec(step, undefined, run.runId, run.scenario.version === 2 || local, local ? run.workspacePath : undefined), [], operationUuid('after:' + previous.dispatchId))
   }
 
   async createTask(runId: string, coordinatorHandle: string, step: ScenarioStep, spec: string, dependencies: string[], requestId?: string): Promise<string> {
@@ -408,7 +471,7 @@ export class OrcaClient {
       '--spec', spec, '--deps', JSON.stringify(dependencies)
     ], undefined, requestId)
     const id = record(result.task).id
-    if (typeof id !== 'string') throw new Error(`Orca не вернула Task ID для ${step.id}`)
+    if (typeof id !== 'string') throw new Error(`O Orca não devolveu o ID da tarefa de ${step.id}`)
     return id
   }
 
@@ -418,7 +481,7 @@ export class OrcaClient {
       '--options', JSON.stringify(['approve', 'reject']), '--from', coordinatorHandle
     ], undefined, requestId)
     const id = record(result.gate).id ?? result.id
-    if (typeof id !== 'string') throw new Error(`Orca не вернула Gate ID для ${taskId}`)
+    if (typeof id !== 'string') throw new Error(`O Orca não devolveu o ID da aprovação de ${taskId}`)
     return id
   }
 
@@ -460,10 +523,10 @@ export class OrcaClient {
     const environment = step.placement.host
     const status = await this.call(['status', '--environment', environment])
     const runtime = record(status.runtime)
-    if (runtime.state !== 'ready') throw new Error(`Remote ${environment} не готов: ${String(runtime.state ?? 'unknown')}`)
+    if (runtime.state !== 'ready') throw new Error(`O host remoto ${environment} não está pronto: ${String(runtime.state ?? 'unknown')}`)
     const capabilities = Array.isArray(runtime.capabilities) ? runtime.capabilities : []
     if ((step.model || step.effort) && !capabilities.includes('orchestration.worker-launch-preferences.v1')) {
-      throw new Error(`Remote ${environment} не поддерживает model/effort для orchestration`)
+      throw new Error(`O host remoto ${environment} não aceita escolher modelo ou esforço na orquestração`)
     }
     if (step.placement.worktree === 'new-child' || step.placement.worktree === 'new-top-level') {
       await this.call(['repo', 'show', '--repo', step.placement.repo!, '--environment', environment])
@@ -480,6 +543,21 @@ export class OrcaClient {
     catch (error) {
       const receipt = record(record(record(error).details).result)
       if (error instanceof Error && record(error).startOutcome !== 'rejected' && receipt.state !== 'failed') Object.assign(error, { startOutcome: 'unknown' })
+      throw error
+    }
+  }
+
+  /** Sends worker-start and marks the refusals that Orca decides before starting anything. */
+  private async sendStart(args: string[], requestId: string | undefined, terminal: string | undefined): Promise<Record<string, unknown>> {
+    try { return await this.mutate(args, 180_000, requestId) }
+    catch (error) {
+      if (error instanceof Error) {
+        const { code, refused: refusedByCode } = orcaError(error)
+        // Older Orca builds send the precondition only as text.
+        const refused = refusedByCode || 'details' in error && /^Task \S+ is blocked; only a ready Task can start\./.test(error.message)
+        Object.assign(error, { launchedTerminal: terminal })
+        if (refused) Object.assign(error, { startOutcome: 'rejected', ...(COORDINATOR_UNBOUND.has(code ?? '') ? { coordinatorUnbound: true } : {}) })
+      }
       throw error
     }
   }
@@ -512,8 +590,8 @@ export class OrcaClient {
     const visible = run.visibleWorkers && step.placement.host === 'local' && !['new-child', 'new-top-level'].includes(worktree)
     if (reuseTerminal) {
       const shown = record((await this.call(['terminal', 'show', '--terminal', reuseTerminal])).terminal)
-      if (shown.agentIdentity !== agent || shown.connected !== true || shown.writable !== true) throw Object.assign(new Error('Исходное окно агента изменилось или недоступно. Повторный запуск не отправлен.'), { startOutcome: 'rejected' })
-      if (record(shown.agentWait).reason) throw Object.assign(new Error(`Сначала закройте меню в окне агента: ${String(record(shown.agentWait).reason)}`), { startOutcome: 'rejected' })
+      if (shown.agentIdentity !== agent || shown.connected !== true || shown.writable !== true) throw Object.assign(new Error('A sessão original do agente mudou ou não está disponível. Nada foi enviado de novo.'), { startOutcome: 'rejected' })
+      if (record(shown.agentWait).reason) throw Object.assign(new Error(`Feche primeiro o menu na sessão do agente: ${String(record(shown.agentWait).reason)}`), { startOutcome: 'rejected' })
     }
     if (visible && !terminal) {
       const targetPath = pinned?.path ?? (step.placement.worktree === 'current' ? run.workspacePath : record((await this.call(['worktree', 'show', '--worktree', worktree])).worktree).path)
@@ -539,7 +617,7 @@ export class OrcaClient {
         await this.journal.put({ ...entry, result: launched })
         const outcome = record(launched.outcome ?? record(launched.launch).outcome)
         const handle = outcome.handle ?? launched.agentTerminalHandle ?? launched.terminalHandle
-        if (typeof handle !== 'string') throw new Error('Orca не вернула handle видимого агента; проверьте workspace перед повторной попыткой.')
+        if (typeof handle !== 'string') throw new Error('O Orca não devolveu a sessão visível do agente. Confira o workspace antes de tentar de novo.')
         let shown = record((await this.call(['terminal', 'show', '--terminal', handle])).terminal)
         if (shown.handle === handle && typeof shown.incarnationId === 'string') await this.journal.put({ ...entry, result: { ...launched, pipelineLaunchTerminal: { handle, incarnationId: shown.incarnationId, worktreeId: shown.worktreeId, worktreePath: shown.worktreePath } } })
         for (let attempt = 0; shown.agentIdentity !== agent && attempt < 300; attempt++) {
@@ -547,7 +625,7 @@ export class OrcaClient {
           shown = record((await this.call(['terminal', 'show', '--terminal', handle])).terminal)
         }
         if (shown.handle !== handle || typeof shown.incarnationId !== 'string' || typeof shown.worktreeId !== 'string' || shown.worktreePath !== targetPath || shown.agentIdentity !== agent || shown.connected !== true || shown.writable !== true) throw new Error('Visible terminal ownership and agent readiness were not confirmed; no task input was sent')
-        await this.call(['terminal', 'wait', '--terminal', handle, '--for', 'tui-idle', '--timeout-ms', '30000'], 35_000)
+        await this.waitForAgent(handle, agent, 30_000)
         owned = { handle, incarnationId: shown.incarnationId, worktreeId: shown.worktreeId, worktreePath: shown.worktreePath, runId: run.runId, taskId, agent }
         await this.journal.put({ ...entry, status: 'completed', result: { ...launched, pipelineOwnedTerminal: owned } })
       }
@@ -567,16 +645,11 @@ export class OrcaClient {
     if (!terminal && step.model) args.push('--model', step.model)
     if (!terminal && step.effort) args.push('--effort', step.effort)
     if (retryOf) args.push('--retry-of', retryOf)
-    let result: Record<string, unknown>
-    try { result = await this.mutate(args, 180_000, requestId) } catch (error) {
-      if (error instanceof Error) Object.assign(error, { launchedTerminal: terminal })
-      if (error instanceof Error && 'details' in error && error.message.startsWith(`Task ${taskId} is blocked; only a ready Task can start.`)) Object.assign(error, { startOutcome: 'rejected' })
-      throw error
-    }
+    const result = await this.sendStart(args, requestId, terminal)
     const dispatch = record(result.dispatch)
     const launch = record(result.launch)
     const id = dispatch.id ?? result.dispatchId ?? result.dispatch_id ?? record(result.worker).id ?? launch.dispatchId
-    if (typeof id !== 'string') throw new Error(`Orca не вернула Dispatch ID для ${step.id}: ${JSON.stringify(result).slice(0, 500)}`)
+    if (typeof id !== 'string') throw new Error(`O Orca não devolveu o Dispatch ID de ${step.id}: ${JSON.stringify(result).slice(0, 500)}`)
     return id
   }
 
@@ -698,7 +771,7 @@ export class OrcaClient {
           await this.journal.put({ ...entry, status: 'failed', error: 'Claude did not start under the verified identity; the guarded terminal was left open for inspection and no task input was sent.' })
           throw rejected('Claude did not start under the verified identity; the guarded terminal was left open for inspection and no task input was sent.')
         }
-        await this.call(['terminal', 'wait', '--terminal', handle, '--for', 'tui-idle', '--timeout-ms', '30000'], 35_000)
+        await this.waitForAgent(handle, 'claude', 30_000)
         const after = await this.verifyClaudeIdentity()
         if (!after.ok || after.accountId !== identity.accountId || after.email !== identity.email || after.organizationUuid !== identity.organizationUuid || after.home !== identity.home) {
           await this.call(['terminal', 'close', '--terminal', handle]).catch(() => undefined)
@@ -714,7 +787,7 @@ export class OrcaClient {
     const args = ['orchestration', 'worker-start', '--run', run.runId, '--from', run.coordinatorHandle, '--task', taskId, '--terminal', terminal, '--worktree', target.selector]
     if (run.visibleWorkers) args.push('--keep-open')
     if (retryOf) args.push('--retry-of', retryOf)
-    const result = await this.mutate(args, 180_000, requestId)
+    const result = await this.sendStart(args, requestId, undefined)
     const id = record(result.dispatch).id ?? result.dispatchId ?? result.dispatch_id ?? record(result.worker).id ?? record(result.launch).dispatchId
     if (typeof id !== 'string') throw new Error(`Orca did not return a Dispatch ID for ${step.id}`)
     return id
@@ -723,6 +796,19 @@ export class OrcaClient {
   async workerOutput(dispatchId: string): Promise<string> {
     const result = await this.call(['orchestration', 'worker-read', '--dispatch', dispatchId, '--source', 'auto', '--limit', '120'])
     return extractText(result).slice(-24_000)
+  }
+
+  async workerFinalMessage(dispatchId: string): Promise<string | undefined> {
+    const result = await this.call(['orchestration', 'worker-read', '--dispatch', dispatchId, '--source', 'auto', '--limit', '120'])
+    // Terminal rows mix prompts, tool output and wrapped lines, so only an exact transcript counts.
+    const messages = record(result.transcript).messages
+    if (result.source !== 'transcript' || !Array.isArray(messages)) return undefined
+    for (const message of messages.map(record).reverse()) {
+      if (message.role !== 'assistant' || !Array.isArray(message.blocks)) continue
+      const text = message.blocks.map(record).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
+      if (text.trim()) return text
+    }
+    return undefined
   }
 
   async workerQuestions(dispatchId: string, runId: string): Promise<WorkerQuestion[]> {
@@ -745,14 +831,14 @@ export class OrcaClient {
 
   async answerQuestion(run: PipelineRun, stepId: string, message: UserMessage): Promise<MessageReceipt> {
     const attempt = run.tasks[stepId]?.attempts.at(-1)
-    if (!attempt || attempt.status !== 'running' || !message.questionId || !message.text.trim()) throw new Error('Выберите открытый вопрос активного агента и введите ответ')
+    if (!attempt || attempt.status !== 'running' || !message.questionId || !message.text.trim()) throw new Error('Escolha uma pergunta aberta do agente ativo e escreva a resposta')
     const questions = await this.workerQuestions(attempt.dispatchId, run.runId)
     const question = questions.find(question => question.id === message.questionId)
-    if (!question) throw new Error('Вопрос не принадлежит текущей попытке этого шага')
+    if (!question) throw new Error('Esta pergunta não pertence à tentativa atual deste passo')
     const requestId = operationUuid(`answer:${run.runId}:${attempt.dispatchId}:${message.id}`)
     const prior = await this.mutationReceipt(requestId)
-    if (prior && prior.args[prior.args.indexOf('--body') + 1] !== message.text) throw new Error('Для изменённого ответа нужен новый message ID')
-    if (question.state !== 'waiting' && !prior) throw new Error('На этот вопрос уже ответили; новый ответ не отправлен')
+    if (prior && prior.args[prior.args.indexOf('--body') + 1] !== message.text) throw new Error('Uma resposta alterada precisa de um novo ID de mensagem')
+    if (question.state !== 'waiting' && !prior) throw new Error('Esta pergunta já foi respondida; a nova resposta não foi enviada')
     await this.mutate(['orchestration', 'reply', '--id', question.id, '--run', run.runId, '--from', run.coordinatorHandle, '--body', message.text], undefined, requestId)
     return { id: message.id, questionId: question.id, state: 'delivered', at: new Date().toISOString() }
   }

@@ -134,7 +134,7 @@ for (const failOlder of [false, true]) test('late project ' + (failOlder ? 'erro
   }
   let first = true
   const pending = new Map<string, () => void>()
-  const host = mockHost({ requests: { 'dashboard.get': ({workspaceId}) => {
+  const host = mockHost({ settings: { interfaceLanguage: 'en' },  requests: { 'dashboard.get': ({workspaceId}) => {
     if (first) { first = false; return snapshot(a) }
     const ws = workspaceId === b.id ? b : a
     return new Promise((resolve, reject) => {
@@ -189,7 +189,7 @@ for (const code of [7, null]) test('failed result opens the recorded attempt wit
   run.status = 'paused'; run.tasks.build.status = 'failed'
   attempt.checks = [{ command: 'verify-document', exitCode: code }]
   const opened: unknown[] = []
-  const view = await mount(panel, { persisted: { plugin: { ...selected, 'pipeline.tab':'result' } }, host: mockHost({ requests:{
+  const view = await mount(panel, { persisted: { plugin: { ...selected, 'pipeline.tab':'result' } }, host: mockHost({ settings: { interfaceLanguage: 'en' },  requests:{
     'dashboard.get': () => ({ ...demoDashboard, runs:[run] }),
     'run.open': value => { opened.push(value); return { opened: true } }
   } }) })
@@ -204,7 +204,7 @@ for (const code of [7, null]) test('failed result opens the recorded attempt wit
 
 for (const status of ['running','done'] as const) test('healthy ' + status + ' results keep recovery guidance out of the way', async () => {
   const run = { ...demoRun, status }
-  const view = await mount(panel, { host: mockHost({requests: { 'dashboard.get': () => ({ ...demoDashboard, runs:[run] }) }}),
+  const view = await mount(panel, { host: mockHost({ settings: { interfaceLanguage: 'en' }, requests: { 'dashboard.get': () => ({ ...demoDashboard, runs:[run] }) }}),
     persisted: { plugin: { ...selected, 'pipeline.tab':'result' } } })
   assert.equal(view.find({ text:/Recovery checks agent sessions/ }), null)
   assert.ok(view.find({ text: status === 'done' ? 'Run completed' : 'Partial results' }))
@@ -217,7 +217,7 @@ test('a completed conditional run has no remaining work after a skip and a super
   for (const task of Object.values(run.tasks)) task.status = 'done'
   run.tasks.independent.status = 'skipped'
   run.tasks.research.status = 'superseded'
-  const view = await mount(panel, { persisted: { plugin: selected }, host: mockHost({ requests: {
+  const view = await mount(panel, { persisted: { plugin: selected }, host: mockHost({ settings: { interfaceLanguage: 'en' },  requests: {
     'dashboard.get': () => ({ ...demoDashboard, runs: [run] })
   } }) })
   assert.ok(view.find({ text: 'Skipped: 1' }))
@@ -234,7 +234,7 @@ for (const backend of ['orca', 'local'] as const) test('live monitor shows recor
   run.backend = backend
   Object.assign(run.tasks.build, { activity: 'acceptance', activityObservedAt: run.createdAt, waitReason: 'pwd' })
   const opened: unknown[] = []
-  const view = await mount(panel, { persisted: { plugin: selected }, host: mockHost({ requests: {
+  const view = await mount(panel, { persisted: { plugin: selected }, host: mockHost({ settings: { interfaceLanguage: 'en' },  requests: {
     'dashboard.get': () => ({ ...demoDashboard, runs: [run] }),
     'run.console': input => { opened.push(input); return { opened: true } },
     'run.open': input => { opened.push(input); return { opened: true } }
@@ -256,7 +256,7 @@ for (const backend of ['orca', 'local'] as const) test('live monitor shows recor
 })
 
 test('choose a project, instantiate the three-agent template and rehearse a failed audit before launch', async () => {
-  const view = await mount(panel, { host: mockHost({ requests: { 'dashboard.get': () => demoDashboard } }) })
+  const view = await mount(panel, { host: mockHost({ settings: { interfaceLanguage: 'en' },  requests: { 'dashboard.get': () => demoDashboard } }) })
   await view.toggle({ label: 'Reusable scenarios' })
   await view.type({ label: 'focus' }, 'top-level README')
   await view.press({ text: 'Create draft from template' })
@@ -276,7 +276,7 @@ test('compare two archived reports and approve the previewed worktree digest fro
   first.status = next.status = 'done'; next.id = 'new-run'; next.reviewBase = 'abc'
   first.tasks.build.attempts[0].output = 'old finding'; next.tasks.build.attempts[0].output = 'verified finding'
   const calls: unknown[] = []
-  const view = await mount(panel, { persisted: { plugin: { ...selected, 'pipeline.tab': 'result' } }, host: mockHost({ requests: {
+  const view = await mount(panel, { persisted: { plugin: { ...selected, 'pipeline.tab': 'result' } }, host: mockHost({ settings: { interfaceLanguage: 'en' },  requests: {
     'dashboard.get': () => ({ ...demoDashboard, runs: [first, next] }),
     'run.diff': ({ id }) => ({ source: '/repo', files: ['a'], digest: 'from-' + id, patch: '+change' }),
     'run.accept': args => { calls.push(args); return { accepted: true } }
@@ -304,7 +304,7 @@ test('a historical handoff links both native dispatches and explains the transfe
   task.attempts.push({ ...task.attempts[0], dispatchId: 'second-dispatch', agent: 'kimi', checkpointPreview: 'saved context' })
   task.agent = 'kimi'
   const calls: string[] = []
-  const view = await mount(panel, { persisted: { plugin: selected }, host: mockHost({ requests: {
+  const view = await mount(panel, { persisted: { plugin: selected }, host: mockHost({ settings: { interfaceLanguage: 'en' },  requests: {
     'dashboard.get': () => ({ ...demoDashboard, runs: [run] }),
     'run.open': ({ dispatchId }) => { calls.push(dispatchId!); return { opened: true } }
   } }) })
@@ -318,7 +318,7 @@ test('a historical handoff links both native dispatches and explains the transfe
 })
 
 test('saved template survives reopening the panel and uses the newly selected project', async () => {
-  const host = mockHost({ requests: { 'dashboard.get': () => ({ ...demoDashboard, workspaces: [
+  const host = mockHost({ settings: { interfaceLanguage: 'en' },  requests: { 'dashboard.get': () => ({ ...demoDashboard, workspaces: [
     demoDashboard.workspaces[0], { ...demoDashboard.workspaces[0], id: 'jarvis', name: 'Jarvis', path: '/projects/jarvis' }
   ] }) } })
   const view = await mount(panel, { host })
@@ -346,7 +346,7 @@ test('recent history renders host, approval and step badges for a legacy paired 
   run.workspaceId = workspace.id
   const track = { track:'A', filename:'flow.yaml', source:DEFAULT_SCENARIO }
   const row = { id:run.id, workspaceId:workspace.id, controller:'terminal' as const, name:'Ticket', createdAt:run.createdAt, status:run.status }
-  const view = await mount(panel, { persisted:{plugin:{'pipeline.workspace':workspace.id}}, host:mockHost({ requests:{
+  const view = await mount(panel, { persisted:{plugin:{'pipeline.workspace':workspace.id}}, host:mockHost({ settings: { interfaceLanguage: 'en' },  requests:{
     'dashboard.get':() => ({ ...demoDashboard, workspaces:[workspace], hosts:[{id:'example',name:'build-host'}], runs:[] }),
     'projects.catalog':() => ({directory:'/projects',templates:[{id:'suite',label:'Product',profile:{
       tracks:{flow:track,fix:{...track,track:'B'},cr:{...track,track:'C'}},repositories:[],historyPaths:[workspace.path],recentRuns:[row]

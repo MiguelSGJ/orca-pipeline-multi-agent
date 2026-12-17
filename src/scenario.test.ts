@@ -29,15 +29,15 @@ test('parses and normalizes a valid DAG', () => {
 })
 
 test('rejects cycles and missing acceptance', () => {
-  assert.throws(() => parseScenario(valid.replace('needs: [build]', 'needs: [review]')), /зависит от себя|цикл/)
+  assert.throws(() => parseScenario(valid.replace('needs: [build]', 'needs: [review]')), /depender dele mesmo|ciclo/)
   assert.throws(() => parseScenario(valid.replace('    acceptance: [pnpm test]\n', '')), /acceptance/)
 })
 
 test('rejects ambiguous remote placement and effort without model', () => {
   const remote = valid.replace('agent: codex', 'agent: codex\n    placement: { host: server, worktree: current }')
-  assert.throws(() => parseScenario(remote), /remote/)
+  assert.throws(() => parseScenario(remote), /execução remota/)
   const effort = valid.replace('agent: codex', 'agent: codex\n    effort: high')
-  assert.throws(() => parseScenario(effort), /effort/)
+  assert.throws(() => parseScenario(effort), /esforço/)
 })
 
 test('graph positions survive serialization without changing dependency semantics', async () => {
@@ -48,15 +48,15 @@ test('graph positions survive serialization without changing dependency semantic
   const restored = parseScenario(serializeScenario(graph), { expandEvidence: false })
   assert.deepEqual(restored.layout, graph.layout)
   assert.deepEqual(restored.steps[1].needs, ['implement'])
-  assert.throws(() => parseScenario(serializeScenario({ ...graph, layout: { implement: { x: -1, y: 0 } } })), /координаты/)
+  assert.throws(() => parseScenario(serializeScenario({ ...graph, layout: { implement: { x: -1, y: 0 } } })), /coordenadas/)
 })
 
 test('v1 dependency instructions use the pipeline workspace even when source checks run elsewhere', () => {
   const step = parseScenario(valid).steps[1]
   const spec = taskSpec(step, undefined, 'run_1', true, '/pipeline/workspace')
-  assert.match(spec, /Pipeline inputs: build/)
+  assert.match(spec, /Entradas do pipeline: build/)
   assert.match(spec, /\/pipeline\/workspace\/\.agent-pipeline\/artifacts\/run_1\/review.checkpoint.json/)
-  assert.match(spec, /separate from the task source directory/)
+  assert.match(spec, /ficam separados do código da tarefa/)
 })
 
 test('detects a source-only task boundary but allows ordinary references to source paths', async () => {

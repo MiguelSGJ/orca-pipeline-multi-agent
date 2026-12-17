@@ -105,7 +105,7 @@ test('quota without a fallback leaves a useful failure and no duplicate', async 
   h.statuses.set('task_a', 'failed')
   await h.coordinator.tick(run.id)
   assert.equal(run.status, 'failed')
-  assert.match(run.tasks.a.error ?? '', /Лимит исчерпан/)
+  assert.match(run.tasks.a.error ?? '', /Limite de uso atingido/)
   assert.equal(h.starts.length, 1)
 })
 
@@ -225,7 +225,7 @@ test('explicit assignment can retry an exhausted executor without discarding its
     acceptance: [test]`))
   h.statuses.set('task_a', 'failed')
   await h.coordinator.tick(run.id)
-  await assert.rejects(h.coordinator.retry(run.id), /fallback/)
+  await assert.rejects(h.coordinator.retry(run.id), /agentes reserva/)
   await h.coordinator.assignAgent(run.id, 'a', 'codex')
   await h.coordinator.retry(run.id)
   assert.deepEqual(h.starts[1], { taskId: 'task_a', agent: 'codex', retryOf: 'dispatch_1' })
@@ -294,7 +294,7 @@ test('retry refuses a failed run with no remaining fallback before binding', asy
 `))
   h.statuses.set('task_a', 'failed')
   await h.coordinator.tick(run.id)
-  await assert.rejects(() => h.coordinator.retry(run.id), /не осталось fallback/)
+  await assert.rejects(() => h.coordinator.retry(run.id), /não tem mais agentes reserva/)
   assert.equal(h.state.binds, 0)
   assert.equal(h.starts.length, 1)
 })
@@ -370,8 +370,8 @@ test('excludes invalid failed/pending placeholders with an audit record and pres
   - {id: extra, title: Extra, spec: Placeholder, agent: codex, acceptance: [test]}
   - {id: tail, title: Tail, spec: Placeholder, needs: [extra], agent: codex, acceptance: [test]}`))
   run.status = 'failed'; run.tasks.extra.status = 'failed'; run.tasks.extra.attempts[0].status = 'failed'
-  await assert.rejects(() => h.coordinator.excludeInvalidSteps(run.id, ['a'], 'bad config'), /незавершённое/)
-  await assert.rejects(() => h.coordinator.excludeInvalidSteps(run.id, ['extra'], 'bad config'), /зависит/)
+  await assert.rejects(() => h.coordinator.excludeInvalidSteps(run.id, ['a'], 'bad config'), /ainda está rodando/)
+  await assert.rejects(() => h.coordinator.excludeInvalidSteps(run.id, ['extra'], 'bad config'), /depende/)
   await h.coordinator.excludeInvalidSteps(run.id, ['extra', 'tail'], 'npm is invalid for a Python specification repository')
   assert.deepEqual(run.scenario.steps.map(step => step.id), ['a'])
   assert.equal(run.excludedSteps!.length, 2)
@@ -380,7 +380,7 @@ test('excludes invalid failed/pending placeholders with an audit record and pres
   assert.equal(run.tasks.a.attempts[0].status, 'running')
   assert.equal(h.starts.length, 2)
   run.tasks.a.status = 'done'; run.tasks.a.attempts[0].status = 'done'
-  await assert.rejects(() => h.coordinator.excludeInvalidSteps(run.id, ['a'], 'bad config'), /завершён/)
+  await assert.rejects(() => h.coordinator.excludeInvalidSteps(run.id, ['a'], 'bad config'), /já teve sucesso/)
 })
 
 test('repairs pending legacy context with absolute inputs without restarting completed or active workers', async () => {
@@ -390,10 +390,10 @@ test('repairs pending legacy context with absolute inputs without restarting com
   run.status = 'paused'
   h.client.reviseTask = async (_run, _step, _revision, spec, deps) => {
     assert.match(spec, /\/work\/\.agent-pipeline\/artifacts\/run_1\/b.checkpoint.json/)
-    assert.deepEqual(deps, ['task_a'])
+    assert.deepEqual(deps, []) // The pipeline, not Orca, releases the step.
     return 'replacement-b'
   }
-  await assert.rejects(() => h.coordinator.refreshPendingContext(run.id, 'a'), /не запускавшемуся/)
+  await assert.rejects(() => h.coordinator.refreshPendingContext(run.id, 'a'), /ainda não iniciou/)
   await h.coordinator.refreshPendingContext(run.id, 'b')
   assert.equal(run.tasks.b.taskId, 'replacement-b')
   assert.equal(run.tasks.b.history![0].taskId, 'task_b')

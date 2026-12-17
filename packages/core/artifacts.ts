@@ -51,7 +51,7 @@ export class ArtifactStore {
     const directory = join(this.workspacePath, '.agent-pipeline', 'artifacts', safe(run.runId))
     await mkdir(directory, { recursive: true })
     const step = run.scenario.steps.find((candidate) => candidate.id === task.stepId)
-    if (!step) throw new Error(`Шаг ${task.stepId} не найден для артефакта`)
+    if (!step) throw new Error(`Passo ${task.stepId} não encontrado para o artefato`)
     const path = join(directory, `${safe(task.stepId)}-${safe(attempt.dispatchId)}.json`)
     const content = {
       version: 1,

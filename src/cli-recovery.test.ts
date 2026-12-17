@@ -123,3 +123,35 @@ test('a saved launch owner retains the retry identity after the startup record i
   assert.deepEqual([...scope.affected], [run.id])
   assert.equal(scope.orphanedLaunches.size, 0)
 })
+
+test('a menu on the agent screen says what to do, and recovery sends the task to the same window', async () => {
+  const run = structuredClone(demoRun), step = run.scenario.steps[0], task = run.tasks[step.id]
+  run.visibleWorkers = true; run.workspaceSelector = undefined
+  task.attempts = []
+  let menu = true, launches = 0
+  const starts: string[][] = [], journal = new MemoryMutationJournal()
+  const terminal = { handle: 'term_codex', incarnationId: 'pty-1', worktreeId: 'wt', worktreePath: run.workspacePath, agentIdentity: step.agent, connected: true, writable: true, agentWait: null }
+  const client = new OrcaClient(async (_file, args) => {
+    const command = args.slice(0, 2).join(' ')
+    if (command === 'agent launch') { launches++; return result({ outcome: { handle: 'term_codex' } }) }
+    if (command === 'terminal show') return result({ terminal })
+    // Orca answers a blocked wait with ok:true and exit code 1.
+    if (command === 'terminal wait') return { ...result({ wait: { handle: 'term_codex', condition: 'tui-idle', satisfied: !menu, blockedReason: menu ? 'codex-model-migration-prompt' : undefined } }), code: menu ? 1 : 0 }
+    if (command === 'orchestration worker-list') return result({ workers: [] })
+    if (command === 'orchestration task-list') return result({ tasks: [{ id: task.taskId, status: 'ready' }] })
+    if (command === 'orchestration worker-start') { starts.push(args); return result({ dispatch: { id: 'ctx_1' } }) }
+    return result({})
+  }, 'orca', journal)
+  const start = () => client.startWorker(run, step, task.taskId, step.agent)
+  await assert.rejects(start, /abriu com um menu na tela e espera a sua resposta \(codex-model-migration-prompt\)/)
+  assert.equal(starts.length, 0)
+  task.status = 'blocked'; task.unconfirmedStart = true; run.status = 'paused'
+  await assert.rejects(() => client.repairPendingLaunches([run], run.id), /menu na tela/)
+  assert.equal(task.unconfirmedStart, true)
+  menu = false
+  await client.repairPendingLaunches([run], run.id)
+  assert.equal(task.unconfirmedStart, undefined)
+  assert.equal(await start(), 'ctx_1')
+  assert.equal(launches, 1)
+  assert.equal(starts[0][starts[0].indexOf('--terminal') + 1], 'term_codex')
+})

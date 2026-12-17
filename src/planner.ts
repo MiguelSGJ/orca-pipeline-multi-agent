@@ -12,7 +12,7 @@ type Deps = {
 export function extractYaml(output: string): string {
   const blocks = [...output.matchAll(/```(?:yaml|yml)\s*\n([\s\S]*?)```/gi)]
   const source = blocks.at(-1)?.[1]?.trim()
-  if (!source) throw new Error('Planner не вернул fenced YAML-блок')
+  if (!source) throw new Error('O planejador não devolveu um bloco YAML')
   parseScenario(source)
   return `${source}\n`
 }
@@ -45,7 +45,7 @@ export class Planner {
 
   get(id: string): PlannerRun {
     const plan = this.plans.get(id)
-    if (!plan) throw new Error(`Planner ${id} не найден`)
+    if (!plan) throw new Error(`Planejador ${id} não encontrado`)
     return plan
   }
 
@@ -58,30 +58,30 @@ export class Planner {
   }
 
   async start(workspace: Workspace, coordinatorHandle: string, objective: string, agent: string, options: { outputPath?: string; model?: string; effort?: string } = {}): Promise<PlannerRun> {
-    if (!objective.trim()) throw new Error('Опишите цель для planner')
-    const runId = await this.deps.client.createRun(`Составить pipeline: ${objective}`, coordinatorHandle)
+    if (!objective.trim()) throw new Error('Descreva o objetivo para o planejador')
+    const runId = await this.deps.client.createRun(`Montar pipeline: ${objective}`, coordinatorHandle)
     const step: ScenarioStep = {
       id: 'plan',
-      title: 'Составить YAML-сценарий',
+      title: 'Montar o cenário YAML',
       spec: objective,
       needs: [],
       agent,
       model: options.model, effort: options.effort,
       fallback: [],
       placement: { host: 'local', worktree: 'current' },
-      acceptance: ['YAML проходит проверку схемы'],
+      acceptance: ['O YAML passa na validação do esquema'],
       maxAttempts: 1,
       maxRepairs: 0
     }
     const spec = [
-      'Ты planner агентного pipeline. Исследуй README, структуру и доступные команды проекта. Не меняй исходники, не читай секреты и содержимое личных inbox. Никаких внешних сообщений.',
-      options.outputPath ? `Сохрани итоговый валидный YAML в файл ${JSON.stringify(options.outputPath)}. Это единственный файл, который разрешено изменить. Не записывай markdown-ограждения в файл. Перед worker_done проверь, что файл существует и содержит полный сценарий.` : '',
-      `Проект: ${workspace.name}; рабочий каталог: ${workspace.path}. Все шаги должны выполнять работу в этом каталоге.`,
-      `Цель пользователя: ${objective}`,
-      'Составь DAG из небольших независимых шагов. Для каждого шага укажи самодостаточный spec, agent, fallback, placement и объективные acceptance-команды. fallback обязан быть списком строк, например fallback: [claude]. placement обязан быть объектом с полями host и worktree, например placement: {host: local, worktree: current}; строка local/current недопустима. Используй local/current, если пользователь явно не указал remote. Добавь отдельный независимый review для важных изменений. Не выдумывай имена remote hosts, модели и команды проекта.',
-      'В финальном ответе верни ровно один блок ```yaml с полями name, objective и steps. Каждый step: id, title, spec, agent, fallback, placement, acceptance; при необходимости needs, model, effort, maxAttempts. Не добавляй пояснений после YAML.',
-      'Для ветвлений по данным используй version: 2. Производитель объявляет outputSchema: {decision: {type: string, enum: [improve, pass]}}, преемник — needs: [producer] и when: {step: producer, field: decision, op: eq, value: improve}. Типы string/number/boolean; операции eq/ne/gt/gte/lt/lte/exists; группы all/any. Финальное объединение альтернатив — join: all_settled. Без него нужны успешные результаты всех needs. Поля условий должны быть объявлены у предшественников. В spec производителя потребуй финальный JSON {pipelineResult: {version: 1, data: {...}}, report: ...}; пропущенные ветки не создают исполнителя. Approval — отдельное решение пользователя.',
-      'В body сообщения worker_done включи ПОЛНЫЙ YAML-блок, а не только краткое резюме. Сообщи реальный outcome. YAML-файл должен быть записан до worker_done.'
+      'Você é o planejador de um pipeline de agentes. Examine o README, a estrutura e os comandos disponíveis do projeto. Não altere o código-fonte, não leia segredos nem caixas de entrada pessoais. Não envie mensagens externas.',
+      options.outputPath ? `Salve o YAML final e válido no arquivo ${JSON.stringify(options.outputPath)}. Esse é o único arquivo que você pode alterar. Não escreva cercas de markdown no arquivo. Antes do worker_done, confira se o arquivo existe e contém o cenário completo.` : '',
+      `Projeto: ${workspace.name}; pasta de trabalho: ${workspace.path}. Todos os passos devem trabalhar nessa pasta.`,
+      `Objetivo do usuário: ${objective}`,
+      'Monte um DAG de passos pequenos e independentes. Para cada passo, informe um spec autossuficiente, agent, fallback, placement e comandos de aceite objetivos. Escreva title e spec em português do Brasil, a menos que o usuário peça outro idioma. fallback precisa ser uma lista de textos, por exemplo fallback: [claude]. placement precisa ser um objeto com os campos host e worktree, por exemplo placement: {host: local, worktree: current}; o texto local/current não é aceito. Use local/current se o usuário não pediu um host remoto. Adicione uma revisão independente separada para mudanças importantes. Não invente nomes de hosts remotos, modelos nem comandos do projeto.',
+      'Na resposta final, devolva exatamente um bloco ```yaml com os campos name, objective e steps. Cada step tem: id, title, spec, agent, fallback, placement, acceptance; e, se precisar, needs, model, effort, maxAttempts. Não escreva nada depois do YAML.',
+      'Para ramificações baseadas em dados, use version: 2. O produtor declara outputSchema: {decision: {type: string, enum: [improve, pass]}}; o sucessor usa needs: [producer] e when: {step: producer, field: decision, op: eq, value: improve}. Tipos: string/number/boolean; operações: eq/ne/gt/gte/lt/lte/exists; grupos: all/any. A junção final das alternativas usa join: all_settled. Sem isso, todos os needs precisam ter sucesso. Os campos das condições precisam estar declarados nos predecessores. No spec do produtor, exija o JSON final {pipelineResult: {version: 1, data: {...}}, report: ...}; ramificações puladas não criam agente. Approval é uma decisão separada do usuário.',
+      'No body da mensagem worker_done, inclua o bloco YAML COMPLETO, e não só um resumo. Informe o outcome real. O arquivo YAML precisa estar gravado antes do worker_done.'
     ].join('\n\n')
     const taskId = await this.deps.client.createTask(runId, coordinatorHandle, step, spec, [])
     const dispatchId = await this.deps.client.startWorker(
@@ -117,7 +117,7 @@ export class Planner {
         this.deps.notify(plan)
       } else if (['failed', 'stopped', 'cancelled', 'canceled'].includes(status)) {
         plan.status = 'failed'
-        plan.error = await this.deps.client.workerOutput(plan.dispatchId).catch(() => 'Planner завершился с ошибкой')
+        plan.error = await this.deps.client.workerOutput(plan.dispatchId).catch(() => 'O planejador terminou com erro')
         this.deps.notify(plan)
       }
     } catch (error) {

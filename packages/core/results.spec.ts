@@ -32,7 +32,7 @@ test('v2 schema and typed conditions roundtrip while legacy scenarios remain v1'
   assert.deepEqual(parseScenario(serializeScenario(parsed)), parsed)
   assert.equal(parseScenario('name: old\nobjective: old\nsteps:\n - id: old\n   title: Old\n   spec: Inspect\n   agent: pi\n   acceptance: [pwd]').version, undefined)
   assert.throws(() => parseScenario(source.replace('version: 2', 'version: 1')), /version: 2/)
-  assert.throws(() => parseScenario(source.replace('version: 2', 'version: 3')), /version|версии/)
+  assert.throws(() => parseScenario(source.replace('version: 2', 'version: 3')), /version/)
   assert.throws(() => parseScenario(source.replace('op: eq, value: improve', 'op: gt, value: 7')), /type string/)
   assert.throws(() => parseScenario(source.replace('field: decision', 'field: absent')), /declared result/)
   assert.throws(() => parseScenario(source.replace('needs: [decide]', 'needs: []')), /predecessor/)

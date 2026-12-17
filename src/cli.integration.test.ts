@@ -157,7 +157,7 @@ test('legacy background workers give an explicit explanation instead of switchin
     calls.push(args)
     return { code: 0, stdout: JSON.stringify({ ok: true, result: { worker: { agentTerminalHandle: 'structworker_background' } } }), stderr: '' }
   }, 'orca-test')
-  await assert.rejects(() => client.openWorker('ctx_old'), /фоновым агентом/)
+  await assert.rejects(() => client.openWorker('ctx_old'), /segundo plano/)
   assert.equal(calls.length, 1)
 })
 
@@ -178,7 +178,7 @@ test('startup recovery refuses to reuse a terminal whose agent identity changed'
     return { code: 0, stdout: JSON.stringify({ ok: true, result: { terminal: { agentIdentity: 'other', connected: true, writable: true } } }), stderr: '' }
   }, 'orca-test')
   const step = parseScenario('name: recovery\nobjective: recovery\nsteps:\n  - id: one\n    title: One\n    spec: One\n    agent: codex\n    acceptance: [pwd]\n').steps[0]
-  await assert.rejects(() => client.startWorker({ runId: 'run', coordinatorHandle: 'coord', workspacePath: '/work', visibleWorkers: true }, step, 'task', 'codex', 'ctx_failed', 'term_old'), /изменилось/)
+  await assert.rejects(() => client.startWorker({ runId: 'run', coordinatorHandle: 'coord', workspacePath: '/work', visibleWorkers: true }, step, 'task', 'codex', 'ctx_failed', 'term_old'), /mudou/)
   assert.equal(calls.some(args => args.includes('worker-start')), false)
 })
 
@@ -197,7 +197,7 @@ test('native questions are read without consuming mail and answers are scoped an
   const scenario = parseScenario('name: question\nobjective: question\nsteps:\n - {id: a, title: A, spec: A, agent: codex, acceptance: [pwd]}')
   const run: PipelineRun = { id: 'core', runId: 'run', coordinatorHandle: 'owner', workspaceId: '/work', workspacePath: '/work', scenario, tasks: { a: { stepId: 'a', taskId: 'task', agent: 'codex', status: 'blocked', attempts: [{ dispatchId: 'd1', agent: 'codex', status: 'running', startedAt: '' }] } }, status: 'failed', createdAt: '', updatedAt: '' }
   assert.deepEqual((await client.workerQuestions('d1', 'run')).map(q => q.id), ['q1'])
-  await assert.rejects(() => client.answerQuestion(run, 'a', { id: 'm0', questionId: 'foreign', text: 'No' }), /не принадлежит/)
+  await assert.rejects(() => client.answerQuestion(run, 'a', { id: 'm0', questionId: 'foreign', text: 'No' }), /não pertence/)
   const answer = { id: 'm1', questionId: 'q1', text: 'Use /pipeline/context; preserve $VALUE' }
   assert.equal((await client.answerQuestion(run, 'a', answer)).state, 'delivered')
   await client.answerQuestion(run, 'a', answer)

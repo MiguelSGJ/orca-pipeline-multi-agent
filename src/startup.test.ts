@@ -50,7 +50,7 @@ steps:
   assert.equal(run.tasks.a.taskId, taskId)
   assert.equal(h.starts[0].agent, 'opencode')
   assert.equal(run.tasks.a.attempts.length, 1)
-  await assert.rejects(() => h.coordinator.assignAgent(run.id, 'a', 'codex'), /failed/)
+  await assert.rejects(() => h.coordinator.assignAgent(run.id, 'a', 'codex'), /passo com falha/)
 })
 
 test('a blocked native Task whose Dispatch was abandoned becomes retryable instead of staying running', async () => {
