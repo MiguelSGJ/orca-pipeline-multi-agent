@@ -9,7 +9,7 @@ const QUOTA = [
   /insufficient[_\s-]?quota/i,
   /resource[_\s-]?exhausted/i,
   /(?:weekly|monthly|daily|5-hour|session)\s+(?:usage\s+)?limit/i,
-  /you(?:'ve| have) (?:reached|hit|exceeded) your limit\b/i,
+  /you(?:['’]ve| have) (?:reached|hit|exceeded) your limit\b/i,
   /исчерпан\s+лимит/i,
   /limite\s+(?:de\s+(?:uso|cota)\s+)?(?:atingido|esgotado|excedido)/i,
   /cota\s+(?:esgotada|excedida|atingida)/i
@@ -37,11 +37,20 @@ export function isLimitKind(kind: string | undefined): kind is 'quota' | 'rate-l
 }
 
 // Live terminal output also contains prompts, test output and old messages.
+// Codex writes "You’ve" with a curly apostrophe, so both forms count.
 // Look for a recent provider diagnostic, never for a bare status code in that text.
 export function liveQuotaMessage(output: string): string | undefined {
   return output.split('\n').slice(-24).map(line => line.trim()).reverse().find(line =>
     (/^Error:\s*\[provider\.api_error\]/i.test(line) && isLimitKind(classifyFailure(line))) ||
-    /^(?:(?:[■✕❌]|Error:)\s*)?(?:you(?:'ve| have) (?:reached|hit|exceeded) your (?:(?:weekly|monthly|daily) )?(?:usage |rate )?limit\b|usage limit reached\b)/i.test(line))
+    /^(?:(?:[■✕❌]|Error:)\s*)?(?:you(?:['’]ve| have) (?:reached|hit|exceeded) your (?:(?:weekly|monthly|daily) )?(?:usage |rate )?limit\b|usage limit reached\b)/i.test(line))
+}
+
+/** A limit shown on the agent's screen, unless the agent has spoken again since. */
+export function screenQuotaMessage(screen: string): string | undefined {
+  const message = liveQuotaMessage(screen)
+  if (!message) return undefined
+  const lines = screen.split('\n').map(line => line.trim())
+  return lines.slice(lines.lastIndexOf(message) + 1).some(line => /^[•⏺●]\s/.test(line)) ? undefined : message
 }
 
 export function nextAgent(step: ScenarioStep, attempts: Attempt[]): string | undefined {

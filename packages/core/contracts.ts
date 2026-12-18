@@ -31,6 +31,8 @@ export interface ExecutionBackend {
    * the agent finishes writing, so a missing verdict is awaited for a short time.
    */
   workerFinalMessage?(id: string): Promise<string | undefined>
+  /** The terminal as shown now, for notices that never reach the transcript. */
+  workerScreen?(id: string): Promise<string>
   workerActivityDone(id: string): Promise<boolean>
   workerFailure?(id: string): Promise<{ settled: boolean; failure?: FailureInfo } | undefined>
   settledResult?(id: string): Promise<Record<string, unknown> | undefined>

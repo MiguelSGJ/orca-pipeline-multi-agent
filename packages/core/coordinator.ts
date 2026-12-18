@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { workspaceSelector, type ExecutionBackend, type BeadsPort, type PrPort } from './contracts'
 import type { AttemptArtifactStore } from './artifacts'
 import { hasCapacity } from './capacity'
-import { classifyFailure, handoffFor, isLimitKind, liveQuotaMessage, nextAgent, redactSecrets } from './failover'
+import { classifyFailure, handoffFor, isLimitKind, liveQuotaMessage, nextAgent, screenQuotaMessage, redactSecrets } from './failover'
 import { availabilityFromWindows, chooseAvailableAgent, type UsageReader, type UsageWindow } from './quota'
 import { decideQuotaStart, LIMIT_REASONS, quotaCandidates, quotaConfig, type Availability } from './quota-wait'
 import { effectiveOrder, priorityOrder, recordFailover, stepInOrder, type AgentOverride } from './agent-priority'
@@ -837,7 +837,11 @@ export class Coordinator {
     if (!last || last.status !== 'running') return false
     const output = await this.deps.client.workerOutput(last.dispatchId).catch(() => '')
     const observed = await this.deps.client.workerFailure?.(last.dispatchId).catch(() => undefined)
-    const diagnostic = observed === undefined ? liveQuotaMessage(output) : undefined
+    let diagnostic = observed === undefined ? liveQuotaMessage(output) : undefined
+    // Codex shows its limit on the screen only: the transcript ends at the last command.
+    if (!diagnostic && observed === undefined && task.activity === 'done') {
+      diagnostic = screenQuotaMessage(await this.deps.client.workerScreen?.(last.dispatchId).catch(() => '') ?? '')
+    }
     const failure = observed?.settled && observed.failure?.phase === 'executor' && observed.failure.kind === 'quota' ? observed.failure : undefined
     if (!diagnostic && !failure) return false
     if (!await this.deps.client.workerActivityDone(last.dispatchId).catch(() => false)) return false

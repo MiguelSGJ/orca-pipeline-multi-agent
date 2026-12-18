@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import { coordinatorFixture, fixtureWorkspace } from './coordinatorFixture'
 import { Coordinator } from './coordinator'
 import { parseScenario } from './scenario'
+import { screenQuotaMessage } from '../packages/core/failover'
 import type { Availability } from '../packages/core/quota-wait'
 import type { PipelineRun } from './types'
 
@@ -37,6 +38,37 @@ async function limitRunning(h: ReturnType<typeof coordinatorFixture>, id: string
   h.state.activityDone = true
   await h.coordinator.tick(id)
 }
+
+// The real Codex screen: curly apostrophe, a wrapped notice and the idle prompt under it.
+const CODEX_SCREEN = `• A cobertura está rodando enquanto finalizo
+  o detalhe e os testes da Web.
+    ▸ 11 tool calls · Ran npm --prefix web run test
+■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/
+settings/usage to purchase more credits or try again at 6:55 PM.
+  2 background terminals running · /ps to view · /stop to close
+› Ask Codex to do anything
+  GPT-6-Luna medium · ~/workspace · Coordinate worker task`
+
+test('a limit shown only on the codex screen hands over to claude', async () => {
+  const h = coordinatorFixture({ usage: availabilityReader().usage })
+  let activity = 'working', reads = 0
+  Object.assign(h.client, { workerObservation: async () => ({ activity }), observationIntervalMs: () => 0, workerScreen: async () => { reads += 1; return CODEX_SCREEN } })
+  const run = await h.coordinator.start(fixtureWorkspace, 'term_1', parseScenario(yaml))
+  h.state.output = 'Script completed'
+  await h.coordinator.tick(run.id)
+  assert.equal(reads, 0, 'a working agent is not read twice')
+  activity = 'done'; h.state.activityDone = true
+  await h.coordinator.tick(run.id)
+  assert.deepEqual(h.starts.map(start => start.agent), ['codex', 'claude'])
+  const [first] = h.coordinator.get(run.id).tasks.build.attempts
+  assert.equal(first.reason, 'quota')
+  assert.match(first.failure?.message ?? '', /hit your usage limit/)
+})
+
+test('an old limit notice does not stop an agent that worked again after it', () => {
+  assert.match(screenQuotaMessage(CODEX_SCREEN) ?? '', /usage limit/)
+  assert.equal(screenQuotaMessage(`${CODEX_SCREEN}\n• Continuei depois que o limite renovou.\n› Ask Codex`), undefined)
+})
 
 test('codex limit hands over to claude in the same task, with the partial progress as handoff', async () => {
   const usage = availabilityReader()

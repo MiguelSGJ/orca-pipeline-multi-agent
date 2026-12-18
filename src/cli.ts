@@ -798,6 +798,11 @@ export class OrcaClient {
     return extractText(result).slice(-24_000)
   }
 
+  /** What the agent's terminal shows now. A provider notice may never reach the transcript. */
+  async workerScreen(dispatchId: string): Promise<string> {
+    return extractText(await this.call(['orchestration', 'worker-read', '--dispatch', dispatchId, '--source', 'terminal', '--limit', '60'])).slice(-12_000)
+  }
+
   async workerFinalMessage(dispatchId: string): Promise<string | undefined> {
     const result = await this.call(['orchestration', 'worker-read', '--dispatch', dispatchId, '--source', 'auto', '--limit', '120'])
     // Terminal rows mix prompts, tool output and wrapped lines, so only an exact transcript counts.

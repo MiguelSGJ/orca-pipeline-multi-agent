@@ -45,6 +45,7 @@ export class RoutingBackend implements ExecutionBackend {
   }
   workerOutput(id: string) { return this.dispatch(id).workerOutput(id) }
   prepareCheckpoint(run: PipelineRun, step: ScenarioStep, task: string, body: string) { return this.run(run.runId).prepareCheckpoint(run, step, task, body) }
+  async workerScreen(id: string) { const backend = this.dispatch(id); return 'workerScreen' in backend ? backend.workerScreen(id) : '' }
   workerActivityDone(id: string) { return this.dispatch(id).workerActivityDone(id) }
   workerFailure(id: string) { return this.dispatch(id).workerFailure(id) }
   settledResult(id: string) { return this.dispatch(id).settledResult(id) }

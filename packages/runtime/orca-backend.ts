@@ -302,6 +302,7 @@ export class OrcaBackend implements ExecutionBackend {
     const error = dispatch ? this.store.get<string>('orca-validation:' + dispatch.taskId) : undefined
     return error ? output + '\n\nRuntime validation: ' + error : output
   }
+  workerScreen(id: string): Promise<string> { return this.client.workerScreen(id) }
   workerFinalMessage(id: string): Promise<string | undefined> { return this.client.workerFinalMessage(id) }
   async workerFailure(id: string) {
     const record = this.checks.records().find(record => record.dispatchId === id)
