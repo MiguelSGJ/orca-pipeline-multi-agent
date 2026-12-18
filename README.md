@@ -105,6 +105,18 @@ Quando uma execução termina, o painel mostra **Pedir ajustes** em **3. Iniciar
 
 Você pode pedir quantas rodadas quiser. O plugin recusa o pedido se outra execução estiver usando o mesmo workspace. Com **Fazer commit neste workspace** ligado, o agente faz o commit, mas nunca o push nem o merge. Se a execução trabalhou direto na pasta do projeto, essa opção começa desligada.
 
+### Levar o resultado para a main
+
+Cada execução nova cria o workspace a partir da branch do checkout principal (normalmente `main`). Por isso, o resultado aprovado de uma execução precisa chegar lá antes da próxima começar. Em uma execução concluída em workspace separado, o painel mostra **Levar para main** em **3. Iniciar**:
+
+1. Clique em **Conferir o que vai para main**. O painel lista os commits novos da branch do workspace e as alterações ainda sem commit.
+2. Se houver alterações sem commit (por exemplo, a aprovação registrada no `ESTADO.json`), confira a mensagem sugerida para o commit.
+3. Clique em **Levar para main**. O plugin faz o commit pendente no workspace e o merge da branch na `main`, sem push e sem rebase. As pastas `.agent-pipeline` e `.orca` nunca entram no commit.
+
+O plugin recusa se a `main` tiver alterações sem commit, se não houver nada novo ou se outra execução estiver usando o workspace. Em caso de conflito, o merge é desfeito e nada muda.
+
+Em projetos da skill planejamento-de-sistemas (`ESTADO.json` e `docs/especificacao/plano.json`), cenários chamados `sNN-sprint` seguem duas regras a mais: só vão para a `main` com a sprint aprovada no `ESTADO.json`, e só iniciam com a sprint anterior do plano já aprovada na `main`.
+
 No painel, quem roda os comandos de `acceptance` é o próprio agente, que informa o código de saída. O plugin não executa esses comandos por conta própria; no modo terminal, sim.
 
 Quem libera cada passo é o plugin, e não o Orca: as tarefas são criadas no Orca sem dependências entre si.

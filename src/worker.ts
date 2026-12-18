@@ -3,6 +3,7 @@ import { openRunConsole } from './run-console'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { head, reviewChanges } from '../packages/runtime/worktree-review'
 import { createProject, projectCatalog, projectPreview, type ProjectPreview, type CreatedProject, type ProjectCatalog } from '../packages/core/project-creation'
 import { isAbsolute, win32 } from 'node:path'
@@ -11,6 +12,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { ArtifactStore } from './artifacts'
 import { BeadsClient } from './beads'
 import { adjustmentOrigin, adjustmentScenario, isActive, sameWorkspace } from './adjustments'
+import { integrate, integrationPreview, previousSprintBlocker } from './integration'
 import { OrcaClient } from './cli'
 import { parseClaudeIdentityPolicy } from '../packages/core/account-policy'
 import type { AgentOverride } from '../packages/core/agent-priority'
@@ -36,6 +38,14 @@ let pollingTimer: ReturnType<typeof setInterval> | undefined
 async function storedRuns(storage: ChunkedJsonStorage): Promise<PipelineRun[]> {
   const value = await storage.get(RUNS_KEY)
   return Array.isArray(value) ? value as PipelineRun[] : []
+}
+
+/** First entry of `git worktree list`: the checkout the other worktrees hang from. */
+function primaryWorktree(path: string): string {
+  const out = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: path, encoding: 'utf8', timeout: 30_000 })
+  const first = /^worktree (.+)$/m.exec(out)?.[1]
+  if (!first) throw new Error('Não encontrei o checkout principal deste repositório')
+  return first
 }
 
 function message(error: unknown): string {
@@ -396,6 +406,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     const sourceWorkspace = (await workspaces(workspaceId)).find((candidate) => candidate.id === workspaceId)
     if (!sourceWorkspace) throw new Error('Escolha um workspace disponível')
     if (paired(sourceWorkspace)) throw new Error('Use the project executors on the selected host.')
+    // The new workspace is cut from this checkout: the previous sprint must already be approved here.
+    const sprintBlocker = previousSprintBlocker(sourceWorkspace.path, scenario.name)
+    if (sprintBlocker) throw new Error(sprintBlocker)
     if (separateWorkspace && workspaceRestrictionConflicts(scenario, sourceWorkspace.path).length) throw new Error(`As instruções só permitem trabalhar em ${sourceWorkspace.path}. Escolha “Usar a pasta exigida” ou edite as restrições antes de criar um workspace separado.`)
     const workspace = separateWorkspace ? await client.createPipelineWorkspace(sourceWorkspace, scenario.name) : sourceWorkspace
     const reviewBase = separateWorkspace ? head(workspace.path) : undefined
@@ -421,6 +434,33 @@ export default function activate(orca: OrcaWorkerApi): void {
       // The original base is kept, so the final diff shows the work together with its adjustments.
       return json({ run: await launch(workspace, scenario, { sourceWorkspaceId: run.sourceWorkspaceId, reviewBase: run.reviewBase, followUp: origin }) })
     } finally { adjusting.delete(workspace.id) }
+  })
+  /** The checkout the isolated workspace was cut from; the primary worktree when Orca no longer lists it. */
+  const integrationTarget = async (id: string) => {
+    await initialize(false, id)
+    const run = coordinator.list().find(item => item.id === id)
+    if (!run || run.status !== 'done') throw new Error('Só é possível levar para a branch principal uma execução concluída neste painel')
+    if (!run.sourceWorkspaceId || run.sourceWorkspaceId === run.workspaceId) throw new Error('Esta execução trabalhou direto no checkout principal; não há o que levar')
+    const available = await workspaces()
+    const found = available.find(item => !paired(item) && sameWorkspace(run, item))
+    if (!found) throw new Error('O workspace desta execução não está mais disponível no Orca')
+    const others = await terminalBridge.discover(found).catch(() => [])
+    const active = [...coordinator.list(), ...others].find(item => sameWorkspace(item, found) && isActive(item))
+    if (active) throw new Error(`Este workspace está em uso pela execução ${active.scenario.name}. Espere terminar ou pare essa execução`)
+    const source = available.find(item => item.id === run.sourceWorkspaceId && !paired(item))
+    const target = source?.path ?? primaryWorktree(run.workspacePath)
+    return { run, workspace: found.path, target, name: run.followUp?.name ?? run.scenario.name }
+  }
+  orca.panels.handle('run.integration-preview', async ({ id }) => {
+    const { workspace, target, name } = await integrationTarget(id)
+    return integrationPreview(workspace, target, name)
+  })
+  const integrating = new Set<string>()
+  orca.panels.handle('run.integrate', async ({ id, commitMessage }) => {
+    const { workspace, target, name } = await integrationTarget(id)
+    if (integrating.has(target)) throw new Error('Já existe um merge em andamento neste repositório')
+    integrating.add(target)
+    try { return integrate(workspace, target, name, commitMessage) } finally { integrating.delete(target) }
   })
   const changes = async (id: string, digest?: string) => {
     await initialize()

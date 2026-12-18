@@ -38,6 +38,7 @@ import { diagnosticText, renderDiagnostic } from './diagnostics'
 import { languageOf, translate, type Language, type Message } from './i18n'
 import { countRunSteps, STATUS } from './step-status'
 import { AdjustmentForm, forgetAdjustments } from './adjustments-view'
+import { IntegrationCard } from './integration-view'
 import { Comparison, Rehearsal, TemplateLibrary, WorktreeReview, resetRehearsal } from './workflow-views'
 import { RunResult } from './result-view'
 import { fillLegacyHistory, HistoryBrowser, HistoryOption, historyMetadata } from './history-view'
@@ -1701,6 +1702,9 @@ function RunsView() {
         <Button size="sm" variant="ghost" icon="refresh" onPress={() => runCommand('tick', run.id)}>{t("Refresh")}</Button>
         {run.status === 'running' || run.status === 'paused' ? <Button size="sm" variant="ghost" tone="danger" icon="stop" onPress={() => runCommand('cancel', run.id)}>{t("Stop")}</Button> : null}
       </Row>
+      <IntegrationCard run={run} busy={read(busy)} t={t} act={action}
+        preview={() => plugin.request('run.integration-preview', { id: run.id }, { timeoutMs: 60_000 })}
+        integrate={commitMessage => plugin.request('run.integrate', { id: run.id, ...(commitMessage ? { commitMessage } : {}) }, { timeoutMs: 120_000 })} />
       <Adjustments run={run} />
       {run.excludedSteps?.length ? <Collapsible title={t("Excluded steps: {0}", run.excludedSteps.length)}><List>{run.excludedSteps.map(entry => <ListItem title={t("{0} · original status: {1}", entry.step.title, entry.task.status)} description={entry.reason} />)}</List></Collapsible> : null}
       {run.error ? <Callout tone="danger" title="Coordinator"><Text>{diagnosis(run.error)}</Text></Callout> : null}
