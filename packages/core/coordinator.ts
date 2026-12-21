@@ -1,4 +1,4 @@
-import { stepForAgent } from './agent-preferences'
+import { assignStepAgent, stepForAgent } from './agent-preferences'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceSelector, type ExecutionBackend, type BeadsPort, type PrPort } from './contracts'
@@ -1361,7 +1361,7 @@ export class Coordinator {
     if (!step || !task || run.status !== 'failed' || task.status !== 'failed') throw new Error('Só um passo com falha, em um pipeline parado, pode trocar de agente')
     if (task.attempts.at(-1)?.status === 'running') throw new Error('Pare primeiro o agente em execução')
     const startup = await this.deps.client.failedStartup?.(run.runId, task.taskId)
-    step.agent = agent
+    assignStepAgent(step, agent)
     task.pendingTerminalHandle = undefined
     step.fallback = step.fallback.filter(item => item !== agent)
     task.agent = agent

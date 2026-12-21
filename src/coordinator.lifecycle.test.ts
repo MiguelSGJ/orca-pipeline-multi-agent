@@ -1,3 +1,4 @@
+import { stepForAgent } from '../packages/core/agent-preferences'
 import { assert, test } from 'orca/testing'
 import { coordinatorFixture, fixtureWorkspace } from './coordinatorFixture'
 import { parseScenario } from './scenario'
@@ -230,6 +231,28 @@ test('explicit assignment can retry an exhausted executor without discarding its
   await h.coordinator.retry(run.id)
   assert.deepEqual(h.starts[1], { taskId: 'task_a', agent: 'codex', retryOf: 'dispatch_1' })
   assert.equal(run.tasks.a.attempts.length, 2)
+})
+
+test('assigning another agent carries its own model and keeps the previous one for later', async () => {
+  const h = coordinatorFixture()
+  const run = await h.coordinator.start(fixtureWorkspace, 'term_1', scenario(`  - id: a
+    title: A
+    spec: Work A
+    agent: codex
+    model: gpt-x
+    effort: medium
+    maxAttempts: 1
+    agentPreferences: { claude: { model: claude-x, effort: high } }
+    acceptance: [test]`))
+  h.statuses.set('task_a', 'failed')
+  await h.coordinator.tick(run.id)
+  await h.coordinator.assignAgent(run.id, 'a', 'claude')
+  const step = run.scenario.steps[0]
+  assert.deepEqual([step.agent, step.model, step.effort], ['claude', 'claude-x', 'high'])
+  assert.deepEqual(step.agentPreferences, { codex: { model: 'gpt-x', effort: 'medium' } })
+  assert.equal(stepForAgent(step, 'claude').model, 'claude-x'); assert.equal(stepForAgent(step, 'codex').model, 'gpt-x')
+  // Runs saved before this fix keep the previous agent's model on the step; the named preference wins.
+  assert.equal(stepForAgent({ ...step, model: 'gpt-x', agentPreferences: { claude: { model: 'claude-x' } } }, 'claude').model, 'claude-x')
 })
 
 test('failed manual stop never starts a replacement', async () => {

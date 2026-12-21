@@ -32,7 +32,8 @@ export function adjustmentScenario(run: PipelineRun, request: AdjustmentRequest,
   if (points.length > MAX_POINTS) throw new Error(`Descreva os ajustes em até ${MAX_POINTS} caracteres`)
   if (!acceptance.length) throw new Error('Informe pelo menos uma verificação para os ajustes')
   const base = adjustmentBase(run), { agent, reviewAgent } = request
-  const preferences = { ...base.agentPreferences, ...(base.model ? { [base.agent]: { model: base.model, ...(base.effort ? { effort: base.effort } : {}) } } : {}) }
+  // A preference named for the step's own agent wins, as in stepForAgent.
+  const preferences = { ...(base.model ? { [base.agent]: { model: base.model, ...(base.effort ? { effort: base.effort } : {}) } } : {}), ...base.agentPreferences }
   const own = preferences[agent]
   const others = Object.fromEntries(Object.entries(preferences).filter(([name]) => name !== agent))
   const reports = run.scenario.steps.flatMap(step => {
