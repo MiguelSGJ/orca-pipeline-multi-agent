@@ -11,6 +11,7 @@ import { projectOptions } from './projects'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { ArtifactStore } from './artifacts'
 import { BeadsClient } from './beads'
+import { LatestPerKey } from './run-posts'
 import { adjustmentOrigin, adjustmentScenario, isActive, sameWorkspace } from './adjustments'
 import { integrate, integrationPreview, previousSprintBlocker } from './integration'
 import { OrcaClient } from './cli'
@@ -32,8 +33,10 @@ import { ChunkedJsonStorage } from '../packages/core/chunked-storage'
 import type { Bead, Dashboard, PipelineRun, PlannerRun, Scenario, Workspace, RecoveryReport } from './types'
 
 const RUNS_KEY = 'pipeline.runs.v1'
+const POST_WINDOW_MS = 250
 const AGENT_OVERRIDE_KEY = 'pipeline.agentOverride.v1'
 let pollingTimer: ReturnType<typeof setInterval> | undefined
+let runPosts: LatestPerKey<PipelineRun> | undefined
 
 async function storedRuns(storage: ChunkedJsonStorage): Promise<PipelineRun[]> {
   const value = await storage.get(RUNS_KEY)
@@ -89,6 +92,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const runs = coordinator.list().map((candidate) => candidate.id === run.id ? run : candidate)
     await storage.set(RUNS_KEY, json(runs))
   }
+  runPosts?.cancel()
+  const posts = new LatestPerKey<PipelineRun>(run => orca.panels.post('run.changed', { run: json(panelRun(run)) }), POST_WINDOW_MS)
+  runPosts = posts
+  const postRun = (run: PipelineRun) => posts.push(run.id, run)
   const coordinatorDeps: ConstructorParameters<typeof Coordinator>[0] = {
     client,
     // Orca's own usage readings; Codex falls back to `codex app-server` only for the ~/.codex login.
@@ -106,7 +113,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       loadOverride: async () => (await orca.storage.get(AGENT_OVERRIDE_KEY) ?? undefined) as AgentOverride | undefined,
       saveOverride: async value => { if (value) await orca.storage.set(AGENT_OVERRIDE_KEY, json(value)); else await orca.storage.delete(AGENT_OVERRIDE_KEY) }
     },
-    notify: (run) => orca.panels.post('run.changed', { run: json(panelRun(run)) }),
+    notify: (run) => postRun(run),
     log: (text) => orca.log(text)
   }
   const coordinator = new Coordinator(coordinatorDeps)
@@ -128,7 +135,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (run.status === 'running' || run.status === 'paused' || run.status === 'failed' && Object.values(run.tasks).some(task => task.attempts.at(-1)?.status === 'running')) void coordinator.tick(run.id).catch(error => orca.log(`Run polling: ${message(error)}`))
       }
       for (const plan of planner.list()) void planner.tick(plan.id)
-      void terminalBridge.poll().then(runs => { for (const run of runs) orca.panels.post('run.changed', { run: json(panelRun(run)) }) }).catch(error => orca.log(`Terminal pipeline: ${message(error)}`))
+      void terminalBridge.poll().then(runs => { for (const run of runs) postRun(run) }).catch(error => orca.log(`Terminal pipeline: ${message(error)}`))
     }, Math.max(500, Math.min(60_000, intervalMs)))
     pollingTimer.unref()
   }
@@ -712,4 +719,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 export function deactivate(): void {
   if (pollingTimer) clearInterval(pollingTimer)
   pollingTimer = undefined
+  runPosts?.cancel()
+  runPosts = undefined
 }
